@@ -176,6 +176,9 @@ func (idx *Index) blockedReason(op *Operation, security any) string {
 			return b.reason
 		}
 	}
+	if strings.HasSuffix(op.Path, "/terminal/ticket") {
+		return "terminal tickets open a browser WebSocket; they are not useful over MCP"
+	}
 	if !acceptsBearer(security) {
 		return "not a user endpoint (public, agent or share-token route)"
 	}

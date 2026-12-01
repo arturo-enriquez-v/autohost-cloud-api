@@ -22,6 +22,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 )
 
 // upgrader is used for browser WebSocket connections (node terminal). CheckOrigin blocks cross-site
@@ -39,6 +40,7 @@ type NodeTerminalHandler struct {
 	nodeSvc *node.NodeService
 	redis   *redis.Client
 	rbacSvc *identity.RBACService
+	tickets *terminalTicketStore
 }
 
 func (h *NodeTerminalHandler) SetRBACService(rbac *identity.RBACService) {
@@ -50,17 +52,63 @@ func NewNodeTerminalHandler(grpc *grpcserver.NodeAgentServer, nodeSvc *node.Node
 		grpc:    grpc,
 		nodeSvc: nodeSvc,
 		redis:   redis,
+		tickets: newTerminalTicketStore(redis),
 	}
 }
 
-// NodeScopedRoutes serves the terminal WebSocket at /v1/nodes/{nodeId}/terminal.
+// NodeScopedRoutes serves the terminal WebSocket at /v1/nodes/{nodeId}/terminal and the tickets that open
+// it at /v1/nodes/{nodeId}/terminal/ticket.
 func (h *NodeTerminalHandler) NodeScopedRoutes() http.Handler {
 	r := chi.NewRouter()
-	r.Group(func(protected chi.Router) {
-		protected.Use(middleware.Auth)
-		protected.With(h.nodePerm(identity.PermTerminalExec)).Get("/", h.HandleTerminalWS)
-	})
+	r.With(middleware.Auth, h.nodePerm(identity.PermTerminalExec)).Post("/ticket", h.IssueTicket)
+	r.With(h.ticketOrAuth, h.nodePerm(identity.PermTerminalExec)).Get("/", h.HandleTerminalWS)
 	return r
+}
+
+// IssueTicket returns a single-use ticket, valid for 30 seconds, that opens the terminal of {nodeId} as
+// the caller: GET /v1/nodes/{nodeId}/terminal?ticket=... A browser cannot send headers on a WebSocket, so
+// without it the session token would have to go in the URL, where proxies log it.
+func (h *NodeTerminalHandler) IssueTicket(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.GetClaims(r.Context())
+	t := terminalTicket{
+		UserID: claims.UserID, Email: claims.Email, NodeID: chi.URLParam(r, "nodeId"),
+		APITokenID: claims.APITokenID, APITokenScope: claims.APITokenScope, APITokenPermissions: claims.APITokenPermissions,
+	}
+	id, err := h.tickets.Issue(r.Context(), t)
+	if err != nil {
+		log.Printf("[ERROR] terminal: issue ticket for node %s: %v", t.NodeID, err)
+		response.RespondError(w, http.StatusInternalServerError, "could not issue a terminal ticket")
+		return
+	}
+	response.RespondJSON(w, http.StatusCreated, map[string]any{
+		"ticket":     id,
+		"expires_in": int(terminalTicketTTL.Seconds()),
+	})
+}
+
+// ticketOrAuth authenticates the WebSocket with ?ticket= (redeemed once, only for the node it was issued
+// for) or, otherwise, like any other route.
+func (h *NodeTerminalHandler) ticketOrAuth(next http.Handler) http.Handler {
+	// TODO: once the panel opens the terminal with tickets everywhere, stop accepting the session token in
+	// ?token= on this route (see PENDIENTES).
+	authed := middleware.Auth(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("ticket")
+		if id == "" {
+			authed.ServeHTTP(w, r)
+			return
+		}
+		t, err := h.tickets.Redeem(r.Context(), id)
+		if err != nil || t.NodeID != chi.URLParam(r, "nodeId") {
+			http.Error(w, "unauthorized: invalid or expired terminal ticket", http.StatusUnauthorized)
+			return
+		}
+		claims := &middleware.Claims{
+			UserID: t.UserID, Email: t.Email,
+			APITokenID: t.APITokenID, APITokenScope: t.APITokenScope, APITokenPermissions: t.APITokenPermissions,
+		}
+		next.ServeHTTP(w, r.WithContext(middleware.ContextWithClaims(r.Context(), claims)))
+	})
 }
 
 type terminalClientMsg struct {

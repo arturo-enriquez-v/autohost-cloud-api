@@ -2783,8 +2783,10 @@ paths:
       summary: Open a terminal (WebSocket)
       description: |
         Requires `terminal:exec`, which gives a **root shell** on the node. Upgrade the connection to a
-        WebSocket; browsers authenticate with the `access_token` cookie or the `token` query parameter. The
-        `Origin` header, when present, must be an allowed origin.
+        WebSocket. Browsers, which cannot send headers on a WebSocket, authenticate with a `ticket` from
+        `createTerminalTicket` (single use, 30 seconds) or the `access_token` cookie. The `token` query
+        parameter is still accepted for older panels but puts the session token in proxy logs; it will be
+        removed. The `Origin` header, when present, must be an allowed origin.
 
         **Messages from the server** are JSON text frames:
         - `{"type": "connected", "session_id": "..."}` once the shell is ready;
@@ -2800,6 +2802,12 @@ paths:
         - `{"type": "resize", "cols": 120, "rows": 40}`;
         - `{"type": "ping"}`.
       parameters:
+        - name: ticket
+          in: query
+          description: Ticket from `createTerminalTicket`, for this node. It works once and expires after 30 seconds.
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
         - $ref: "#/components/parameters/TokenQuery"
         - name: cols
           in: query
@@ -2834,9 +2842,49 @@ paths:
         "101":
           description: Switching to the WebSocket protocol.
         "401":
+          description: Missing or invalid credentials, or a ticket that is unknown, already used, expired or for another node.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "unauthorized: invalid or expired terminal ticket"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/nodes/{nodeId}/terminal/ticket:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+    post:
+      tags: [Terminal]
+      operationId: createTerminalTicket
+      summary: Get a ticket to open a terminal
+      description: |
+        Requires `terminal:exec`. Returns a random ticket that opens this node's terminal once, as the
+        caller, within 30 seconds: `GET /v1/nodes/{nodeId}/terminal?ticket=...`. It lets a browser open the
+        WebSocket without putting the session token in the URL. A ticket requested with an API token keeps
+        that token's permissions. Not available over MCP.
+      responses:
+        "201":
+          description: The ticket.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket, expires_in]
+                properties:
+                  ticket:
+                    type: string
+                    pattern: "^[0-9a-f]{64}$"
+                  expires_in:
+                    type: integer
+                    description: Seconds the ticket can be used.
+                    examples: [30]
+        "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/backups/config/{nodeId}/{containerName}:
     parameters:
