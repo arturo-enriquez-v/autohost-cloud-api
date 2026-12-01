@@ -18,7 +18,7 @@ import (
 )
 
 // TestConnectorRepository runs against a real Postgres (AUTOHOST_DB_INTEGRATION=1 + DATABASE_URL) with a
-// throwaway user and project that are deleted afterwards (cascading to connectors and runs).
+// throwaway user that is deleted afterwards (cascading to its groups, connectors, runs and variables).
 func TestConnectorRepository(t *testing.T) {
 	if os.Getenv("AUTOHOST_DB_INTEGRATION") != "1" || os.Getenv("DATABASE_URL") == "" {
 		t.Skip("set AUTOHOST_DB_INTEGRATION=1 and DATABASE_URL to run")
@@ -30,20 +30,37 @@ func TestConnectorRepository(t *testing.T) {
 	defer db.Close()
 	ctx := context.Background()
 
-	var userID, projectID string
+	var userID string
 	if err := db.Get(&userID, `INSERT INTO users (email, name) VALUES ('connectors-repo@autohost.invalid', 'test') RETURNING id`); err != nil {
 		t.Fatal(err)
 	}
 	defer db.Exec(`DELETE FROM users WHERE id = $1`, userID)
-	if err := db.Get(&projectID, `INSERT INTO projects (user_id, name) VALUES ($1, 'connectors-test') RETURNING id`, userID); err != nil {
-		t.Fatal(err)
+
+	groups := NewConnectorGroupRepository(db)
+	g, err := groups.CreateGroup(ctx, &connectors.Group{
+		ID: uuid.NewString(), OwnerID: userID,
+		GroupDefinition: connectors.GroupDefinition{
+			Name: "WhatsApp", BaseURL: "https://wa.example.com/api",
+			Headers: []connectors.KeyValue{{Name: "X-G", Value: "1"}}, Auth: connectors.Auth{Type: connectors.AuthBearer},
+		},
+		SecretCiphertext: "v1:grp",
+	})
+	if err != nil || !g.HasSecret || g.Headers[0].Name != "X-G" || g.Auth.Type != connectors.AuthBearer {
+		t.Fatalf("create group: %+v, %v", g, err)
+	}
+	if _, err := groups.CreateGroup(ctx, &connectors.Group{ID: uuid.NewString(), OwnerID: userID, GroupDefinition: connectors.GroupDefinition{Name: "WhatsApp"}}); !errors.Is(err, connectors.ErrGroupExists) {
+		t.Fatalf("duplicate group: %v", err)
+	}
+	g.BaseURL, g.SecretCiphertext = "https://wa.example.com/v2", ""
+	if ug, err := groups.UpdateGroup(ctx, g); err != nil || ug.BaseURL != "https://wa.example.com/v2" || ug.HasSecret {
+		t.Fatalf("update group: %+v, %v", ug, err)
 	}
 
 	repo := NewConnectorRepository(db)
 	c := &connectors.Connector{
-		ID: uuid.NewString(),
+		ID: uuid.NewString(), OwnerID: userID,
 		Definition: connectors.Definition{
-			ProjectID: projectID, Name: "Status", Folder: "Infra/DNS", Kind: connectors.KindQuery, Method: "GET",
+			Name: "Status", Kind: connectors.KindQuery, Method: "GET",
 			URL:      "https://api.example.com/{{id}}",
 			Headers:  []connectors.KeyValue{{Name: "X-A", Value: "b"}},
 			Params:   []connectors.Param{{Name: "id", Type: "string", Required: true}},
@@ -59,7 +76,7 @@ func TestConnectorRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !created.HasSecret || created.Params[0].Name != "id" || created.Response.Fields[0].Path != "n" || created.CreatedBy != userID ||
-		created.Folder != "Infra/DNS" {
+		created.OwnerID != userID || created.GroupID != "" {
 		t.Fatalf("created = %+v", created)
 	}
 	dup := *c
@@ -68,15 +85,36 @@ func TestConnectorRepository(t *testing.T) {
 		t.Fatalf("duplicate name: err = %v", err)
 	}
 
-	created.Name, created.SecretCiphertext, created.Folder = "Status 2", "", "Infra"
+	// The same name is fine in a group.
+	inGroup := *c
+	inGroup.ID, inGroup.GroupID, inGroup.URL = uuid.NewString(), g.ID, "/status"
+	if _, err := repo.Create(ctx, &inGroup); err != nil {
+		t.Fatalf("same name in a group: %v", err)
+	}
+	if list, err := repo.ListByGroup(ctx, g.ID); err != nil || len(list) != 1 || list[0].GroupID != g.ID {
+		t.Fatalf("list by group: %+v, %v", list, err)
+	}
+
+	created.Name, created.SecretCiphertext = "Status 2", ""
 	updated, err := repo.Update(ctx, created)
-	if err != nil || updated.Name != "Status 2" || updated.HasSecret || updated.Folder != "Infra" || !updated.UpdatedAt.After(created.CreatedAt.Add(-1)) {
+	if err != nil || updated.Name != "Status 2" || updated.HasSecret || !updated.UpdatedAt.After(created.CreatedAt.Add(-1)) {
 		t.Fatalf("update: %+v, %v", updated, err)
 	}
 
-	list, err := repo.ListByProjects(ctx, []string{projectID, uuid.NewString()})
-	if err != nil || len(list) != 1 {
+	list, err := repo.ListByOwner(ctx, userID)
+	if err != nil || len(list) != 2 {
 		t.Fatalf("list: %d, %v", len(list), err)
+	}
+
+	// Deleting the group deletes its methods.
+	if err := groups.DeleteGroup(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Get(ctx, inGroup.ID); !errors.Is(err, connectors.ErrNotFound) {
+		t.Fatalf("method after group delete: %v", err)
+	}
+	if _, err := groups.GetGroup(ctx, g.ID); !errors.Is(err, connectors.ErrGroupNotFound) {
+		t.Fatalf("group after delete: %v", err)
 	}
 
 	for i := 0; i < 5; i++ {
@@ -101,7 +139,7 @@ func TestConnectorRepository(t *testing.T) {
 
 	vars := NewConnectorVariableRepository(db)
 	v := &connectors.Variable{
-		ID: uuid.NewString(), ProjectID: projectID, Name: "TOKEN", Secret: true, ValueCipher: "v1:xyz",
+		ID: uuid.NewString(), OwnerID: userID, Name: "TOKEN", Secret: true, ValueCipher: "v1:xyz",
 		AllowedOrigins: []string{"https://api.example.com"}, CreatedBy: userID,
 	}
 	cv, err := vars.CreateVariable(ctx, v)
@@ -118,7 +156,7 @@ func TestConnectorRepository(t *testing.T) {
 	if err != nil || uv.Secret || uv.Value != "plain" || !uv.HasValue || len(uv.AllowedOrigins) != 0 {
 		t.Fatalf("update variable: %+v, %v", uv, err)
 	}
-	if list, err := vars.ListVariables(ctx, projectID); err != nil || len(list) != 1 {
+	if list, err := vars.ListVariables(ctx, userID); err != nil || len(list) != 1 {
 		t.Fatalf("list variables: %d, %v", len(list), err)
 	}
 	if err := vars.DeleteVariable(ctx, v.ID); err != nil {

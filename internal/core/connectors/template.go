@@ -152,9 +152,9 @@ func loggableParams(params []Param, values map[string]string) map[string]string 
 	return out
 }
 
-// cacheKey identifies a query result: same connector version, same parameter values and same variable
-// values (hashed, so secret ones are not kept in clear in the key).
-func cacheKey(c *Connector, values map[string]string, vars map[string]resolvedVar) string {
+// cacheKey identifies a query result: same connector and group versions, same parameter values and same
+// variable values (hashed, so secret ones are not kept in clear in the key).
+func cacheKey(c *Connector, g *Group, values map[string]string, vars map[string]resolvedVar) string {
 	names := make([]string, 0, len(values))
 	for k := range values {
 		names = append(names, k)
@@ -164,6 +164,12 @@ func cacheKey(c *Connector, values map[string]string, vars map[string]resolvedVa
 	b.WriteString(c.ID)
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatInt(c.UpdatedAt.UnixNano(), 10))
+	if g != nil {
+		b.WriteString("|g=")
+		b.WriteString(g.ID)
+		b.WriteByte('@')
+		b.WriteString(strconv.FormatInt(g.UpdatedAt.UnixNano(), 10))
+	}
 	for _, k := range names {
 		b.WriteByte('|')
 		b.WriteString(url.QueryEscape(k))

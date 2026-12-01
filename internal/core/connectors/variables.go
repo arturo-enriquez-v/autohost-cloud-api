@@ -17,17 +17,17 @@ import (
 
 // Limits on variables.
 const (
-	maxVariableValueLen   = 4096
-	maxAllowedOrigins     = 10
-	maxVariablesInProject = 100
+	maxVariableValueLen  = 4096
+	maxAllowedOrigins    = 10
+	maxVariablesPerOwner = 100
 )
 
-// Variable is a value shared by the connectors of a project, referenced as {{vars.NAME}} in the URL
-// (also as its base: "{{vars.API}}/users"), headers and body. A secret variable is stored encrypted,
+// Variable is a value shared by the connectors and groups of a user, referenced as {{vars.NAME}} in the
+// URL (also as its base: "{{vars.API}}/users"), headers and body. A secret variable is stored encrypted,
 // never returned, hidden in responses and only sent to its allowed origins.
 type Variable struct {
 	ID          string `json:"id"`
-	ProjectID   string `json:"project_id"`
+	OwnerID     string `json:"owner_id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Secret      bool   `json:"secret"`
@@ -43,7 +43,6 @@ type Variable struct {
 
 // VariableInput is a variable as sent by the panel. Value: nil keeps the stored one (updates only).
 type VariableInput struct {
-	ProjectID      string   `json:"project_id"`
 	Name           string   `json:"name"`
 	Description    string   `json:"description"`
 	Secret         bool     `json:"secret"`
@@ -53,7 +52,7 @@ type VariableInput struct {
 
 // VariableRepository persists variables.
 type VariableRepository interface {
-	ListVariables(ctx context.Context, projectID string) ([]*Variable, error)
+	ListVariables(ctx context.Context, ownerID string) ([]*Variable, error)
 	GetVariable(ctx context.Context, id string) (*Variable, error)
 	CreateVariable(ctx context.Context, v *Variable) (*Variable, error)
 	UpdateVariable(ctx context.Context, v *Variable) (*Variable, error)
@@ -134,9 +133,9 @@ func (s *Service) setVariableValue(v *Variable, value string) error {
 	return nil
 }
 
-// ListVariables returns the variables of a project.
-func (s *Service) ListVariables(ctx context.Context, projectID string) ([]*Variable, error) {
-	return s.vars.ListVariables(ctx, projectID)
+// ListVariables returns the variables of a user.
+func (s *Service) ListVariables(ctx context.Context, ownerID string) ([]*Variable, error) {
+	return s.vars.ListVariables(ctx, ownerID)
 }
 
 // GetVariable returns a variable.
@@ -147,24 +146,21 @@ func (s *Service) GetVariable(ctx context.Context, id string) (*Variable, error)
 	return s.vars.GetVariable(ctx, id)
 }
 
-// CreateVariable validates and stores a variable.
-func (s *Service) CreateVariable(ctx context.Context, in VariableInput, createdBy string) (*Variable, error) {
-	if in.ProjectID == "" {
-		return nil, invalid("project_id is required")
-	}
+// CreateVariable validates and stores a variable of ownerID.
+func (s *Service) CreateVariable(ctx context.Context, in VariableInput, ownerID string) (*Variable, error) {
 	if err := in.normalize(); err != nil {
 		return nil, err
 	}
-	existing, err := s.vars.ListVariables(ctx, in.ProjectID)
+	existing, err := s.vars.ListVariables(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}
-	if len(existing) >= maxVariablesInProject {
-		return nil, invalid("a project can have at most %d variables", maxVariablesInProject)
+	if len(existing) >= maxVariablesPerOwner {
+		return nil, invalid("at most %d variables", maxVariablesPerOwner)
 	}
 	v := &Variable{
-		ID: uuid.NewString(), ProjectID: in.ProjectID, Name: in.Name, Description: in.Description,
-		Secret: in.Secret, AllowedOrigins: in.AllowedOrigins, CreatedBy: createdBy,
+		ID: uuid.NewString(), OwnerID: ownerID, Name: in.Name, Description: in.Description,
+		Secret: in.Secret, AllowedOrigins: in.AllowedOrigins, CreatedBy: ownerID,
 	}
 	value := ""
 	if in.Value != nil {
@@ -178,10 +174,9 @@ func (s *Service) CreateVariable(ctx context.Context, in VariableInput, createdB
 	return s.vars.CreateVariable(ctx, v)
 }
 
-// UpdateVariable changes a variable. The project cannot change. The value must be sent again when the
+// UpdateVariable changes a variable. The value must be sent again when the
 // variable switches between secret and plain, or when a secret one gains an allowed origin.
 func (s *Service) UpdateVariable(ctx context.Context, existing *Variable, in VariableInput) (*Variable, error) {
-	in.ProjectID = existing.ProjectID
 	if err := in.normalize(); err != nil {
 		return nil, err
 	}
@@ -221,7 +216,7 @@ func (s *Service) DeleteVariable(ctx context.Context, v *Variable) error {
 }
 
 func (s *Service) checkVariableUnused(ctx context.Context, v *Variable) error {
-	list, err := s.repo.ListByProjects(ctx, []string{v.ProjectID})
+	list, err := s.repo.ListByOwner(ctx, v.OwnerID)
 	if err != nil {
 		return err
 	}
@@ -229,6 +224,18 @@ func (s *Service) checkVariableUnused(ctx context.Context, v *Variable) error {
 	for _, c := range list {
 		if slices.Contains(c.VariableRefs(), v.Name) {
 			users = append(users, c.Name)
+		}
+	}
+	if s.groups != nil {
+		groups, err := s.groups.ListGroups(ctx, v.OwnerID)
+		if err != nil {
+			return err
+		}
+		for _, g := range groups {
+			d := Definition{Headers: g.Headers}
+			if slices.Contains(d.VariableRefs(), v.Name) {
+				users = append(users, "group "+g.Name)
+			}
 		}
 	}
 	if len(users) > 0 {
@@ -245,8 +252,8 @@ type resolvedVar struct {
 	origins []string
 }
 
-// resolveVariables loads the variables a definition uses from its project, decrypting secret ones.
-func (s *Service) resolveVariables(ctx context.Context, d *Definition) (map[string]resolvedVar, error) {
+// resolveVariables loads the variables a definition uses from its owner's, decrypting secret ones.
+func (s *Service) resolveVariables(ctx context.Context, ownerID string, d *Definition) (map[string]resolvedVar, error) {
 	refs := d.VariableRefs()
 	if len(refs) == 0 {
 		return nil, nil
@@ -254,7 +261,7 @@ func (s *Service) resolveVariables(ctx context.Context, d *Definition) (map[stri
 	if s.vars == nil {
 		return nil, fmt.Errorf("%w: variables are not available", ErrInvalidParams)
 	}
-	list, err := s.vars.ListVariables(ctx, d.ProjectID)
+	list, err := s.vars.ListVariables(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +273,7 @@ func (s *Service) resolveVariables(ctx context.Context, d *Definition) (map[stri
 	for _, name := range refs {
 		v, ok := byName[name]
 		if !ok {
-			return nil, fmt.Errorf("%w: variable %q is not defined in the project", ErrInvalidParams, name)
+			return nil, fmt.Errorf("%w: variable %q is not defined", ErrInvalidParams, name)
 		}
 		rv := resolvedVar{value: v.Value, secret: v.Secret, origins: v.AllowedOrigins}
 		if v.Secret {
@@ -284,8 +291,8 @@ func (s *Service) resolveVariables(ctx context.Context, d *Definition) (map[stri
 
 // checkVariableUse checks at save time what can be known before running: every variable exists, a base
 // URL variable is plain and gives a valid URL, and secret variables are allowed for a fixed URL's origin.
-func (s *Service) checkVariableUse(ctx context.Context, d *Definition) error {
-	vars, err := s.resolveVariables(ctx, d)
+func (s *Service) checkVariableUse(ctx context.Context, ownerID string, d *Definition) error {
+	vars, err := s.resolveVariables(ctx, ownerID, d)
 	if err != nil {
 		return err
 	}

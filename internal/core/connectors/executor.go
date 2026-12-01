@@ -48,7 +48,7 @@ type Doer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
-// buildRequest renders the definition with the param values and the project variables, and attaches
+// buildRequest renders the definition with the param values and the owner's variables, and attaches
 // the secret.
 func buildRequest(ctx context.Context, d *Definition, values map[string]string, secret string, vars map[string]resolvedVar) (*http.Request, error) {
 	tmplURL, err := effectiveURL(d.URL, vars)

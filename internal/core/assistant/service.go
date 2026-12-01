@@ -463,7 +463,18 @@ func (env *toolEnv) annotateTarget(ctx context.Context, info *callInfo) {
 		}
 		c, _ := res.Body.(map[string]any)
 		info.Target = fmt.Sprintf("connector %v", c["name"])
-		if url, _ := c["url"].(string); url != "" { // only returned to users who manage it
+		url, _ := c["url"].(string)
+		// A method of a group shows the group's name and the full URL it is sent to.
+		if gid, _ := c["group_id"].(string); gid != "" {
+			if gr, err := env.exec(ctx, "getConnectorGroup", map[string]any{"id": gid}, nil); err == nil && gr.Status < 400 {
+				g, _ := gr.Body.(map[string]any)
+				info.Target = fmt.Sprintf("connector %v / %v", g["name"], c["name"])
+				if base, _ := g["base_url"].(string); base != "" {
+					url = base + url
+				}
+			}
+		}
+		if url != "" {
 			info.Target += fmt.Sprintf(" (%v %s)", c["method"], url)
 		}
 		return

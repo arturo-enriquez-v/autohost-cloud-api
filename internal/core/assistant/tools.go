@@ -457,7 +457,7 @@ func tools() []*Tool {
 		},
 		{
 			Name:        "list_connectors",
-			Description: "List the connectors (saved requests to external APIs) with their id, kind (query reads data, action changes something) and the params they take.",
+			Description: "List the connectors (saved requests to external APIs) with their id, group (the API they are a method of), kind (query reads data, action changes something) and the params they take.",
 			Parameters:  obj(map[string]any{}),
 			effect:      EffectRead,
 			run: func(ctx context.Context, env *toolEnv, _ map[string]any) (any, error) {
@@ -469,10 +469,23 @@ func tools() []*Tool {
 				if !ok {
 					return res, nil
 				}
+				// Methods are shown with the name of their group ("WhatsApp"), which is how users refer to them.
+				groupNames := map[string]any{}
+				if groups, err := env.call(ctx, "listConnectorGroups", nil, nil); err == nil {
+					gl, _ := groups.([]any)
+					for _, g := range gl {
+						if gm, ok := g.(map[string]any); ok {
+							groupNames[fmt.Sprint(gm["id"])] = gm["name"]
+						}
+					}
+				}
 				out := make([]any, 0, len(list))
 				for _, c := range list {
 					m, _ := c.(map[string]any)
-					item := pick(m, "id", "name", "folder", "kind", "description", "project_id").(map[string]any)
+					item := pick(m, "id", "name", "kind", "description").(map[string]any)
+					if name, ok := groupNames[fmt.Sprint(m["group_id"])]; ok {
+						item["group"] = name
+					}
 					if params, ok := m["params"].([]any); ok && len(params) > 0 {
 						item["params"] = pick(params, "name", "type", "required", "default", "description")
 					}

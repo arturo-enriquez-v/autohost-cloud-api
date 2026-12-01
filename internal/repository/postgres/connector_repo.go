@@ -25,16 +25,16 @@ func NewConnectorRepository(db *sqlx.DB) *ConnectorRepository {
 	return &ConnectorRepository{db: db}
 }
 
-const connectorColumns = `id, project_id, name, description, folder, kind, method, url, headers, body_type, body,
+const connectorColumns = `id, owner_id, COALESCE(group_id::text, '') AS group_id, name, description, kind, method, url, headers, body_type, body,
 	params, auth, secret_ciphertext, response_mapping, cache_ttl_seconds, timeout_seconds,
 	COALESCE(created_by::text, '') AS created_by, created_at, updated_at`
 
 type connectorRow struct {
 	ID               string    `db:"id"`
-	ProjectID        string    `db:"project_id"`
+	OwnerID          string    `db:"owner_id"`
+	GroupID          string    `db:"group_id"`
 	Name             string    `db:"name"`
 	Description      string    `db:"description"`
-	Folder           string    `db:"folder"`
 	Kind             string    `db:"kind"`
 	Method           string    `db:"method"`
 	URL              string    `db:"url"`
@@ -54,9 +54,10 @@ type connectorRow struct {
 
 func (r connectorRow) toDomain() (*connectors.Connector, error) {
 	c := &connectors.Connector{
-		ID: r.ID,
+		ID:      r.ID,
+		OwnerID: r.OwnerID,
 		Definition: connectors.Definition{
-			ProjectID: r.ProjectID, Name: r.Name, Description: r.Description, Folder: r.Folder, Kind: r.Kind,
+			GroupID: r.GroupID, Name: r.Name, Description: r.Description, Kind: r.Kind,
 			Method: r.Method, URL: r.URL, BodyType: r.BodyType, Body: r.Body,
 			CacheTTLSeconds: r.CacheTTLSeconds, TimeoutSeconds: r.TimeoutSeconds,
 		},
@@ -106,6 +107,10 @@ func mapConnectorErr(err error) error {
 	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
 		return connectors.ErrNameExists
 	}
+	// 23503: the group was deleted while the connector was being saved into it.
+	if errors.As(err, &pqErr) && pqErr.Code == "23503" {
+		return connectors.ErrGroupNotFound
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return connectors.ErrNotFound
 	}
@@ -126,12 +131,13 @@ func (r *ConnectorRepository) Create(ctx context.Context, c *connectors.Connecto
 	}
 	var row connectorRow
 	err = r.db.GetContext(ctx, &row, `
-		INSERT INTO connectors (id, project_id, name, description, kind, method, url, headers, body_type, body,
-			params, auth, secret_ciphertext, response_mapping, cache_ttl_seconds, timeout_seconds, created_by, folder)
+		INSERT INTO connectors (id, owner_id, name, description, kind, method, url, headers, body_type, body,
+			params, auth, secret_ciphertext, response_mapping, cache_ttl_seconds, timeout_seconds, created_by, group_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		RETURNING `+connectorColumns,
-		c.ID, c.ProjectID, c.Name, c.Description, c.Kind, c.Method, c.URL, j.headers, c.BodyType, c.Body,
-		j.params, j.auth, c.SecretCiphertext, j.response, c.CacheTTLSeconds, c.TimeoutSeconds, nullableUUID(c.CreatedBy), c.Folder)
+		c.ID, c.OwnerID, c.Name, c.Description, c.Kind, c.Method, c.URL, j.headers, c.BodyType, c.Body,
+		j.params, j.auth, c.SecretCiphertext, j.response, c.CacheTTLSeconds, c.TimeoutSeconds, nullableUUID(c.CreatedBy),
+		nullableUUID(c.GroupID))
 	if err != nil {
 		return nil, mapConnectorErr(err)
 	}
@@ -162,12 +168,12 @@ func (r *ConnectorRepository) list(ctx context.Context, query string, args ...an
 	return out, nil
 }
 
-func (r *ConnectorRepository) ListByProjects(ctx context.Context, projectIDs []string) ([]*connectors.Connector, error) {
-	return r.list(ctx, `SELECT `+connectorColumns+` FROM connectors WHERE project_id = ANY($1::uuid[]) ORDER BY folder, name`, pq.Array(projectIDs))
+func (r *ConnectorRepository) ListByOwner(ctx context.Context, ownerID string) ([]*connectors.Connector, error) {
+	return r.list(ctx, `SELECT `+connectorColumns+` FROM connectors WHERE owner_id = $1 ORDER BY name`, ownerID)
 }
 
-func (r *ConnectorRepository) ListAll(ctx context.Context) ([]*connectors.Connector, error) {
-	return r.list(ctx, `SELECT `+connectorColumns+` FROM connectors ORDER BY folder, name`)
+func (r *ConnectorRepository) ListByGroup(ctx context.Context, groupID string) ([]*connectors.Connector, error) {
+	return r.list(ctx, `SELECT `+connectorColumns+` FROM connectors WHERE group_id = $1 ORDER BY name`, groupID)
 }
 
 func (r *ConnectorRepository) Update(ctx context.Context, c *connectors.Connector) (*connectors.Connector, error) {
@@ -179,11 +185,11 @@ func (r *ConnectorRepository) Update(ctx context.Context, c *connectors.Connecto
 	err = r.db.GetContext(ctx, &row, `
 		UPDATE connectors SET name = $2, description = $3, kind = $4, method = $5, url = $6, headers = $7,
 			body_type = $8, body = $9, params = $10, auth = $11, secret_ciphertext = $12, response_mapping = $13,
-			cache_ttl_seconds = $14, timeout_seconds = $15, folder = $16, updated_at = NOW()
+			cache_ttl_seconds = $14, timeout_seconds = $15, group_id = $16, updated_at = NOW()
 		WHERE id = $1
 		RETURNING `+connectorColumns,
 		c.ID, c.Name, c.Description, c.Kind, c.Method, c.URL, j.headers, c.BodyType, c.Body, j.params, j.auth,
-		c.SecretCiphertext, j.response, c.CacheTTLSeconds, c.TimeoutSeconds, c.Folder)
+		c.SecretCiphertext, j.response, c.CacheTTLSeconds, c.TimeoutSeconds, nullableUUID(c.GroupID))
 	if err != nil {
 		return nil, mapConnectorErr(err)
 	}

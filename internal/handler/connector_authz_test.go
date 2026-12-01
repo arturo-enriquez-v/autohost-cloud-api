@@ -15,61 +15,23 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/arturo/autohost-cloud-api/internal/core/apps"
 	"github.com/arturo/autohost-cloud-api/internal/core/connectors"
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/handler"
 	"github.com/arturo/autohost-cloud-api/internal/platform/secretbox"
 )
 
-const (
-	projA = "00000000-0000-4000-8000-00000000000a"
-	projB = "00000000-0000-4000-8000-00000000000b"
-)
-
 // --- fakes ---
 
-type connProjectRepo struct{ projects map[string]*apps.Project }
-
-func (m *connProjectRepo) Create(p *apps.Project) (*apps.Project, error) { return p, nil }
-func (m *connProjectRepo) FindByID(id string) (*apps.Project, error) {
-	if p, ok := m.projects[id]; ok {
-		return p, nil
-	}
-	return nil, apps.ErrProjectNotFound
-}
-func (m *connProjectRepo) FindByUserID(userID string) ([]*apps.Project, error) {
-	var out []*apps.Project
-	for _, p := range m.projects {
-		if p.UserID == userID {
-			out = append(out, p)
-		}
-	}
-	return out, nil
-}
-func (m *connProjectRepo) Update(p *apps.Project) (*apps.Project, error) { return p, nil }
-func (m *connProjectRepo) Delete(string) error                           { return nil }
-
-// connRBACRepo: active members, memberships keyed "user:project". Unlisted methods panic.
-type connRBACRepo struct {
-	identity.RBACRepository
-	members map[string]*identity.ProjectMembership
-}
+// connRBACRepo: "admin" is a platform admin, everyone else a member. Unlisted methods panic.
+type connRBACRepo struct{ identity.RBACRepository }
 
 func (m *connRBACRepo) GetUserByID(_ context.Context, id string) (*identity.User, error) {
-	return &identity.User{ID: id, Role: identity.RoleMember, IsActive: true}, nil
-}
-func (m *connRBACRepo) GetProjectMembership(_ context.Context, projectID, userID string) (*identity.ProjectMembership, error) {
-	return m.members[userID+":"+projectID], nil
-}
-func (m *connRBACRepo) ListUserProjects(userID string) ([]*identity.ProjectMembership, error) {
-	var out []*identity.ProjectMembership
-	for _, pm := range m.members {
-		if pm.UserID == userID {
-			out = append(out, pm)
-		}
+	role := identity.RoleMember
+	if id == "admin" {
+		role = identity.RoleAdmin
 	}
-	return out, nil
+	return &identity.User{ID: id, Role: role, IsActive: true}, nil
 }
 
 type connMemRepo struct {
@@ -97,22 +59,23 @@ func (m *connMemRepo) Get(_ context.Context, id string) (*connectors.Connector, 
 	cp := *c
 	return &cp, nil
 }
-func (m *connMemRepo) ListByProjects(_ context.Context, ids []string) ([]*connectors.Connector, error) {
+func (m *connMemRepo) listWhere(keep func(*connectors.Connector) bool) []*connectors.Connector {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []*connectors.Connector
 	for _, c := range m.items {
-		for _, id := range ids {
-			if c.ProjectID == id {
-				cp := *c
-				out = append(out, &cp)
-			}
+		if keep(c) {
+			cp := *c
+			out = append(out, &cp)
 		}
 	}
-	return out, nil
+	return out
 }
-func (m *connMemRepo) ListAll(ctx context.Context) ([]*connectors.Connector, error) {
-	return m.ListByProjects(ctx, []string{projA, projB})
+func (m *connMemRepo) ListByOwner(_ context.Context, owner string) ([]*connectors.Connector, error) {
+	return m.listWhere(func(c *connectors.Connector) bool { return c.OwnerID == owner }), nil
+}
+func (m *connMemRepo) ListByGroup(_ context.Context, group string) ([]*connectors.Connector, error) {
+	return m.listWhere(func(c *connectors.Connector) bool { return c.GroupID == group }), nil
 }
 func (m *connMemRepo) Update(ctx context.Context, c *connectors.Connector) (*connectors.Connector, error) {
 	return m.Create(ctx, c)
@@ -133,82 +96,143 @@ func (m *connMemRepo) ListRuns(context.Context, string, int) ([]*connectors.Run,
 	return m.runs, nil
 }
 
+type connGroupRepo struct {
+	mu    sync.Mutex
+	items map[string]*connectors.Group
+}
+
+func (m *connGroupRepo) ListGroups(_ context.Context, owner string) ([]*connectors.Group, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*connectors.Group
+	for _, g := range m.items {
+		if g.OwnerID == owner {
+			cp := *g
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+func (m *connGroupRepo) ListAllGroups(context.Context) ([]*connectors.Group, error) { return nil, nil }
+func (m *connGroupRepo) GetGroup(_ context.Context, id string) (*connectors.Group, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g, ok := m.items[id]
+	if !ok {
+		return nil, connectors.ErrGroupNotFound
+	}
+	cp := *g
+	return &cp, nil
+}
+func (m *connGroupRepo) CreateGroup(_ context.Context, g *connectors.Group) (*connectors.Group, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.items {
+		if e.OwnerID == g.OwnerID && e.Name == g.Name && e.ID != g.ID {
+			return nil, connectors.ErrGroupExists // UNIQUE (owner_id, name)
+		}
+	}
+	cp := *g
+	cp.HasSecret = cp.SecretCiphertext != ""
+	m.items[g.ID] = &cp
+	out := cp
+	return &out, nil
+}
+func (m *connGroupRepo) UpdateGroup(ctx context.Context, g *connectors.Group) (*connectors.Group, error) {
+	return m.CreateGroup(ctx, g)
+}
+func (m *connGroupRepo) DeleteGroup(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.items, id)
+	return nil
+}
+
 // --- setup ---
 
 type connFixture struct {
-	router         http.Handler
-	query, action  *connectors.Connector
-	otherProjectID string // connector in project B
-	upstreamHits   *int
-	upstreamURL    string
-	// Secret variables of project A and B.
-	varA, varB *connectors.Variable
+	router        http.Handler
+	query, action *connectors.Connector // alice's
+	bobConnector  *connectors.Connector
+	group         *connectors.Group // alice's, with a base URL and a stored token
+	method        *connectors.Connector
+	upstreamHits  *int
+	upstreamURL   string
+	// Secret variables of alice and bob.
+	varAlice, varBob *connectors.Variable
 }
 
-// Users: owner (owns A), viewer/operator/editor (members of A), outsider (owns B only).
+// Users: alice and bob own their connectors, groups and variables; admin can open anyone's.
 func newConnFixture(t *testing.T) *connFixture {
 	t.Helper()
 	hits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"items":[{"name":"a","internal":"x"}]}`))
+		_, _ = w.Write([]byte(`{"items":[{"name":"a","internal":"x"}],"auth":"` + r.Header.Get("Authorization") + `"}`))
 	}))
 	t.Cleanup(upstream.Close)
 
-	projects := &connProjectRepo{projects: map[string]*apps.Project{
-		projA: {ID: projA, UserID: "owner", Name: "A"},
-		projB: {ID: projB, UserID: "outsider", Name: "B"},
-	}}
-	member := func(user, role string) *identity.ProjectMembership {
-		return &identity.ProjectMembership{ProjectID: projA, UserID: user, DefaultRole: role}
-	}
-	rbac := identity.NewRBACService(&connRBACRepo{members: map[string]*identity.ProjectMembership{
-		"viewer:" + projA:   member("viewer", identity.NodePresetViewer),
-		"operator:" + projA: member("operator", identity.NodePresetOperator),
-		"editor:" + projA:   member("editor", identity.NodePresetEditor),
-	}})
+	rbac := identity.NewRBACService(&connRBACRepo{})
 	box, _ := secretbox.New(bytes.Repeat([]byte{9}, 32))
 	repo := &connMemRepo{items: map[string]*connectors.Connector{}}
-	svc := connectors.NewServiceWith(repo, box, http.DefaultClient).WithVariables(newConnVarRepo())
+	svc := connectors.NewServiceWith(repo, box, http.DefaultClient).
+		WithVariables(newConnVarRepo()).
+		WithGroups(&connGroupRepo{items: map[string]*connectors.Group{}})
+	ctx := context.Background()
 
 	secret := "tok-secret-123"
-	mk := func(project, name, kind string) *connectors.Connector {
+	mk := func(owner, name, kind string) *connectors.Connector {
 		in := connectors.Input{Definition: connectors.Definition{
-			ProjectID: project, Name: name, Kind: kind, Method: "POST", URL: upstream.URL + "/x",
+			Name: name, Kind: kind, Method: "POST", URL: upstream.URL + "/x",
 			Headers:  []connectors.KeyValue{{Name: "X-Static", Value: "static-token"}},
 			Auth:     connectors.Auth{Type: connectors.AuthBearer},
 			Response: connectors.ResponseMapping{Root: "items", Fields: []connectors.FieldMapping{{Label: "Name", Path: "name"}}},
 		}, Secret: &secret}
-		c, err := svc.Create(context.Background(), in, "owner")
+		c, err := svc.Create(ctx, in, owner)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return c
 	}
 	f := &connFixture{
-		query:        mk(projA, "q", connectors.KindQuery),
-		action:       mk(projA, "a", connectors.KindAction),
+		query:        mk("alice", "q", connectors.KindQuery),
+		action:       mk("alice", "a", connectors.KindAction),
+		bobConnector: mk("bob", "b", connectors.KindQuery),
 		upstreamHits: &hits,
 		upstreamURL:  upstream.URL,
 	}
-	f.otherProjectID = mk(projB, "b", connectors.KindQuery).ID
-	mkVar := func(project, value string) *connectors.Variable {
-		v, err := svc.CreateVariable(context.Background(), connectors.VariableInput{
-			ProjectID: project, Name: "TOKEN", Secret: true, Value: &value, AllowedOrigins: []string{upstream.URL},
-		}, "owner")
+	groupSecret := "group-token-456"
+	g, err := svc.CreateGroup(ctx, connectors.GroupInput{
+		GroupDefinition: connectors.GroupDefinition{Name: "WhatsApp", BaseURL: upstream.URL + "/api", Auth: connectors.Auth{Type: connectors.AuthBearer}},
+		Secret:          &groupSecret,
+	}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.group = g
+	if f.method, err = svc.Create(ctx, connectors.Input{Definition: connectors.Definition{
+		GroupID: g.ID, Name: "chats", Kind: connectors.KindQuery, Method: "GET", URL: "/chats",
+	}}, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	mkVar := func(owner, value string) *connectors.Variable {
+		v, err := svc.CreateVariable(ctx, connectors.VariableInput{
+			Name: "TOKEN", Secret: true, Value: &value, AllowedOrigins: []string{upstream.URL},
+		}, owner)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return v
 	}
-	f.varA, f.varB = mkVar(projA, "var-secret-A"), mkVar(projB, "var-secret-B")
+	f.varAlice, f.varBob = mkVar("alice", "var-secret-A"), mkVar("bob", "var-secret-B")
 
-	h := handler.NewConnectorHandler(svc, apps.NewProjectService(projects))
+	h := handler.NewConnectorHandler(svc)
 	h.SetRBACService(rbac)
 	r := chi.NewRouter()
 	r.Mount("/v1/connectors", h.Routes())
 	r.Mount("/v1/connector-variables", h.VariableRoutes())
+	r.Mount("/v1/connector-groups", h.GroupRoutes())
 	f.router = r
 	return f
 }
@@ -227,36 +251,42 @@ func (f *connFixture) do(t *testing.T, user, method, path string, body any) *htt
 	return rec
 }
 
-func definitionBody(project string) map[string]any {
-	return map[string]any{
-		"project_id": project, "name": "new", "kind": "query", "method": "GET", "url": "https://api.example.com/",
-	}
+func definitionBody() map[string]any {
+	return map[string]any{"name": "new", "kind": "query", "method": "GET", "url": "https://api.example.com/"}
 }
 
 // --- tests ---
 
 func TestConnectorAuthzMatrix(t *testing.T) {
 	f := newConnFixture(t)
-	q, a := "/v1/connectors/"+f.query.ID, "/v1/connectors/"+f.action.ID
-	update := definitionBody(projA)
+	q, a, m := "/v1/connectors/"+f.query.ID, "/v1/connectors/"+f.action.ID, "/v1/connectors/"+f.method.ID
+	g := "/v1/connector-groups/" + f.group.ID
+	inGroup := definitionBody()
+	inGroup["group_id"], inGroup["url"] = f.group.ID, "/new"
+	group := map[string]any{"name": "WhatsApp", "base_url": f.upstreamURL + "/api", "auth": map[string]any{"type": "bearer"}}
 
 	cases := []struct {
 		name, method, path string
 		body               any
 		want               map[string]int // user -> status
 	}{
-		{"get", http.MethodGet, q, nil, map[string]int{"owner": 200, "viewer": 200, "operator": 200, "editor": 200, "outsider": 404}},
-		{"runs", http.MethodGet, a + "/runs", nil, map[string]int{"viewer": 200, "outsider": 404}},
-		{"run query", http.MethodPost, q + "/run", map[string]any{}, map[string]int{"viewer": 200, "operator": 200, "outsider": 404}},
-		{"run action", http.MethodPost, a + "/run", map[string]any{}, map[string]int{"viewer": 403, "operator": 200, "editor": 200, "outsider": 404}},
-		{"update", http.MethodPut, q, update, map[string]int{"viewer": 403, "operator": 403, "editor": 200, "outsider": 404}},
-		{"create", http.MethodPost, "/v1/connectors/", definitionBody(projA), map[string]int{"viewer": 403, "operator": 403, "outsider": 404}},
-		{"create in other project", http.MethodPost, "/v1/connectors/", definitionBody(projB), map[string]int{"owner": 404, "editor": 404, "outsider": 201}},
-		{"create with bad project id", http.MethodPost, "/v1/connectors/", definitionBody("not-a-uuid"), map[string]int{"owner": 404}},
-		{"test", http.MethodPost, "/v1/connectors/test", map[string]any{"connector": definitionBody(projA)}, map[string]int{"viewer": 403, "operator": 403, "outsider": 404}},
-		{"other project's connector", http.MethodGet, "/v1/connectors/" + f.otherProjectID, nil, map[string]int{"owner": 404, "editor": 404, "outsider": 200}},
-		{"unknown id", http.MethodGet, "/v1/connectors/not-a-uuid", nil, map[string]int{"owner": 404}},
-		{"delete", http.MethodDelete, a, nil, map[string]int{"viewer": 403, "operator": 403, "outsider": 404}},
+		{"get", http.MethodGet, q, nil, map[string]int{"alice": 200, "admin": 200, "bob": 404}},
+		{"runs", http.MethodGet, a + "/runs", nil, map[string]int{"alice": 200, "admin": 200, "bob": 404}},
+		{"run query", http.MethodPost, q + "/run", map[string]any{}, map[string]int{"alice": 200, "admin": 200, "bob": 404}},
+		{"run action", http.MethodPost, a + "/run", map[string]any{}, map[string]int{"alice": 200, "bob": 404}},
+		{"run method", http.MethodPost, m + "/run", map[string]any{}, map[string]int{"alice": 200, "admin": 200, "bob": 404}},
+		{"update", http.MethodPut, q, definitionBody(), map[string]int{"alice": 200, "bob": 404}},
+		{"create", http.MethodPost, "/v1/connectors/", definitionBody(), map[string]int{"bob": 201}},
+		{"create in another's group", http.MethodPost, "/v1/connectors/", inGroup, map[string]int{"bob": 404, "alice": 201}},
+		{"test", http.MethodPost, "/v1/connectors/test", map[string]any{"connector": definitionBody(), "connector_id": f.query.ID},
+			map[string]int{"bob": 404}},
+		{"bob's connector", http.MethodGet, "/v1/connectors/" + f.bobConnector.ID, nil, map[string]int{"alice": 404, "bob": 200, "admin": 200}},
+		{"unknown id", http.MethodGet, "/v1/connectors/not-a-uuid", nil, map[string]int{"alice": 404}},
+		{"delete", http.MethodDelete, a, nil, map[string]int{"bob": 404, "alice": 204}},
+		{"get group", http.MethodGet, g, nil, map[string]int{"alice": 200, "admin": 200, "bob": 404}},
+		{"update group", http.MethodPut, g, group, map[string]int{"bob": 404, "alice": 200}},
+		{"delete group", http.MethodDelete, g, nil, map[string]int{"bob": 404}},
+		{"unknown group", http.MethodGet, "/v1/connector-groups/not-a-uuid", nil, map[string]int{"alice": 404}},
 	}
 	for _, c := range cases {
 		for user, want := range c.want {
@@ -269,89 +299,103 @@ func TestConnectorAuthzMatrix(t *testing.T) {
 
 func TestConnectorListIsolation(t *testing.T) {
 	f := newConnFixture(t)
-	names := func(user, query string) []string {
-		rec := f.do(t, user, http.MethodGet, "/v1/connectors/"+query, nil)
-		var list []connectors.Connector
+	count := func(user, path string) int {
+		rec := f.do(t, user, http.MethodGet, path, nil)
+		var list []map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &list)
-		var out []string
-		for _, c := range list {
-			out = append(out, c.ProjectID[len(c.ProjectID)-1:]+":"+c.Name)
-		}
-		return out
-	}
-	if got := names("viewer", ""); len(got) != 2 {
-		t.Errorf("viewer sees %v, want the 2 connectors of A", got)
-	}
-	if got := names("outsider", ""); len(got) != 1 || got[0] != "b:b" {
-		t.Errorf("outsider sees %v, want only b", got)
-	}
-	if got := names("outsider", "?project_id="+projA); len(got) != 0 {
-		t.Errorf("outsider filtering by A sees %v", got)
-	}
-	if got := names("owner", "?project_id="+projA); len(got) != 2 {
-		t.Errorf("owner filtering by A sees %v", got)
-	}
-}
-
-func TestConnectorHidesRequestDetailsAndSecrets(t *testing.T) {
-	f := newConnFixture(t)
-	path := "/v1/connectors/" + f.query.ID
-
-	for _, user := range []string{"viewer", "operator", "editor", "owner"} {
-		body := f.do(t, user, http.MethodGet, path, nil).Body.String()
-		for _, leak := range []string{"tok-secret-123", "v1:", "secret_ciphertext"} {
-			if strings.Contains(body, leak) {
-				t.Errorf("%s: response leaks %q: %s", user, leak, body)
+		for _, item := range list {
+			if item["owner_id"] != user {
+				t.Errorf("%s %s: sees %v of %v", user, path, item["name"], item["owner_id"])
 			}
 		}
-		manager := user == "editor" || user == "owner"
-		if strings.Contains(body, "static-token") != manager || strings.Contains(body, "/x\"") != manager {
-			t.Errorf("%s: request details visible=%v, want %v: %s", user, !manager, manager, body)
-		}
-		if !strings.Contains(body, `"has_secret":true`) {
-			t.Errorf("%s: has_secret missing: %s", user, body)
-		}
+		return len(list)
 	}
-
-	// Running: viewers get the mapped rows but not the raw body; managers get both.
-	var res connectors.Result
-	_ = json.Unmarshal(f.do(t, "viewer", http.MethodPost, path+"/run", nil).Body.Bytes(), &res)
-	if res.Body != nil || res.Mapped == nil || res.Mapped.Rows[0][0] != "a" {
-		t.Errorf("viewer run result: %+v", res)
+	if n := count("alice", "/v1/connectors/"); n != 3 {
+		t.Errorf("alice sees %d connectors, want 3", n)
 	}
-	res = connectors.Result{}
-	_ = json.Unmarshal(f.do(t, "editor", http.MethodPost, path+"/run", nil).Body.Bytes(), &res)
-	if res.Body == nil {
-		t.Errorf("editor run result has no body: %+v", res)
+	if n := count("bob", "/v1/connectors/"); n != 1 {
+		t.Errorf("bob sees %d connectors, want 1", n)
+	}
+	if n := count("bob", "/v1/connector-groups/"); n != 0 {
+		t.Errorf("bob sees %d groups", n)
+	}
+	if n := count("alice", "/v1/connector-groups/"); n != 1 {
+		t.Errorf("alice sees %d groups, want 1", n)
 	}
 }
 
-func TestConnectorTestCannotBorrowAnotherProjectsSecret(t *testing.T) {
+func TestConnectorSecretsNeverReturned(t *testing.T) {
 	f := newConnFixture(t)
-	def := definitionBody(projB)
+	for _, path := range []string{"/v1/connectors/" + f.query.ID, "/v1/connectors/", "/v1/connector-groups/", "/v1/connector-groups/" + f.group.ID} {
+		body := f.do(t, "alice", http.MethodGet, path, nil).Body.String()
+		for _, leak := range []string{"tok-secret-123", "group-token-456", "v1:", "secret_ciphertext"} {
+			if strings.Contains(body, leak) {
+				t.Errorf("%s: response leaks %q: %s", path, leak, body)
+			}
+		}
+		if !strings.Contains(body, `"has_secret":true`) {
+			t.Errorf("%s: has_secret missing: %s", path, body)
+		}
+	}
+	// The group's token is sent by its methods and hidden in what comes back.
+	body := f.do(t, "alice", http.MethodPost, "/v1/connectors/"+f.method.ID+"/run", map[string]any{}).Body.String()
+	if strings.Contains(body, "group-token-456") || !strings.Contains(body, "Bearer [REDACTED]") {
+		t.Errorf("method run: %s", body)
+	}
+}
+
+// Testing a draft with connector_id runs as that connector's owner: someone who cannot open it gets a
+// 404 before anything is sent.
+func TestConnectorTestCannotBorrowAnotherUsersSecret(t *testing.T) {
+	f := newConnFixture(t)
+	def := definitionBody()
+	def["url"] = f.upstreamURL + "/x"
 	def["auth"] = map[string]any{"type": "bearer"}
-	// connector_id of project A, which has a stored token.
-	body := map[string]any{"connector": def, "connector_id": f.query.ID}
 	hits := *f.upstreamHits
-	if rec := f.do(t, "outsider", http.MethodPost, "/v1/connectors/test", body); rec.Code != http.StatusNotFound {
+	if rec := f.do(t, "bob", http.MethodPost, "/v1/connectors/test", map[string]any{"connector": def, "connector_id": f.query.ID}); rec.Code != http.StatusNotFound {
 		t.Fatalf("status %d, want 404 (%s)", rec.Code, rec.Body.String())
+	}
+	inGroup := definitionBody()
+	inGroup["group_id"], inGroup["url"] = f.group.ID, "/x"
+	if rec := f.do(t, "bob", http.MethodPost, "/v1/connectors/test", map[string]any{"connector": inGroup}); rec.Code != http.StatusNotFound {
+		t.Fatalf("another's group: status %d, want 404 (%s)", rec.Code, rec.Body.String())
 	}
 	if *f.upstreamHits != hits {
 		t.Fatal("the external API was called")
 	}
 }
 
-func TestConnectorUpdateKeepsProject(t *testing.T) {
+// Bob cannot move his connector into Alice's group, nor can an admin editing Alice's connector move it
+// into a group of someone else.
+func TestConnectorCannotMoveIntoAnotherUsersGroup(t *testing.T) {
 	f := newConnFixture(t)
-	body := definitionBody(projB) // tries to move the connector to project B
-	rec := f.do(t, "owner", http.MethodPut, "/v1/connectors/"+f.query.ID, body)
+	body := definitionBody()
+	body["group_id"], body["url"] = f.group.ID, "/x"
+	if rec := f.do(t, "bob", http.MethodPut, "/v1/connectors/"+f.bobConnector.ID, body); rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d, want 404 (%s)", rec.Code, rec.Body.String())
+	}
+	rec := f.do(t, "alice", http.MethodPut, "/v1/connectors/"+f.query.ID, body)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("own group: %d %s", rec.Code, rec.Body.String())
 	}
 	var c connectors.Connector
 	_ = json.Unmarshal(rec.Body.Bytes(), &c)
-	if c.ProjectID != projA {
-		t.Fatalf("project changed to %s", c.ProjectID)
+	if c.OwnerID != "alice" || c.GroupID != f.group.ID || c.HasSecret {
+		t.Fatalf("moved connector: %+v", c)
+	}
+}
+
+func TestConnectorGroupWithMethodsCannotDropBaseURL(t *testing.T) {
+	f := newConnFixture(t)
+	rec := f.do(t, "alice", http.MethodPut, "/v1/connector-groups/"+f.group.ID, map[string]any{"name": "WhatsApp"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status %d, want 409 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(t, "alice", http.MethodPost, "/v1/connector-groups/", map[string]any{"name": "WhatsApp"}); rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate name: status %d, want 409", rec.Code)
+	}
+	if rec := f.do(t, "alice", http.MethodDelete, "/v1/connector-groups/"+f.group.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -361,10 +405,10 @@ func TestConnectorTestWithParams(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { gotPath = r.URL.Path }))
 	defer upstream.Close()
 	f := newConnFixture(t)
-	def := definitionBody(projA)
+	def := definitionBody()
 	def["url"] = upstream.URL + "/users/{{id}}"
 	def["params"] = []map[string]any{{"name": "id", "type": "number", "required": true}}
-	rec := f.do(t, "owner", http.MethodPost, "/v1/connectors/test", map[string]any{"connector": def, "params": map[string]any{"id": 42}})
+	rec := f.do(t, "alice", http.MethodPost, "/v1/connectors/test", map[string]any{"connector": def, "params": map[string]any{"id": 42}})
 	if rec.Code != http.StatusOK || gotPath != "/users/42" {
 		t.Fatalf("status %d, upstream path %q: %s", rec.Code, gotPath, rec.Body.String())
 	}
@@ -374,9 +418,9 @@ func TestConnectorTestWithParams(t *testing.T) {
 // the user would not see why it failed.
 func TestConnectorUpstreamFailureIs424(t *testing.T) {
 	f := newConnFixture(t)
-	def := definitionBody(projA)
+	def := definitionBody()
 	def["url"] = "http://127.0.0.1:1/unreachable"
-	rec := f.do(t, "owner", http.MethodPost, "/v1/connectors/test", map[string]any{"connector": def})
+	rec := f.do(t, "alice", http.MethodPost, "/v1/connectors/test", map[string]any{"connector": def})
 	if rec.Code != http.StatusFailedDependency || !strings.Contains(rec.Body.String(), "could not reach the external API") {
 		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
 	}
@@ -387,14 +431,14 @@ func TestConnectorUpstreamFailureIs424(t *testing.T) {
 func TestConnectorRunRejectsValuesOutsideParams(t *testing.T) {
 	f := newConnFixture(t)
 	hits := *f.upstreamHits
-	rec := f.do(t, "owner", http.MethodPost, "/v1/connectors/"+f.query.ID+"/run", map[string]any{"texto": "hola"})
+	rec := f.do(t, "alice", http.MethodPost, "/v1/connectors/"+f.query.ID+"/run", map[string]any{"texto": "hola"})
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `\"texto\"`) || !strings.Contains(rec.Body.String(), "params") {
 		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
 	}
 	if *f.upstreamHits != hits {
 		t.Fatal("the connector ran")
 	}
-	if rec := f.do(t, "owner", http.MethodPost, "/v1/connectors/"+f.query.ID+"/run", map[string]any{"params": map[string]any{}}); rec.Code != http.StatusOK {
+	if rec := f.do(t, "alice", http.MethodPost, "/v1/connectors/"+f.query.ID+"/run", map[string]any{"params": map[string]any{}}); rec.Code != http.StatusOK {
 		t.Fatalf("valid body: %d %s", rec.Code, rec.Body.String())
 	}
 }

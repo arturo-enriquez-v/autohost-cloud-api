@@ -30,12 +30,9 @@ const (
 	maxTimeout        = 30
 	defaultTimeout    = 15
 	maxSecretLen      = 4096
-	maxFolderLen      = 200
-	maxFolderDepth    = 5
-	maxFolderSegment  = 50
 )
 
-// varPrefix marks a project variable in a placeholder: {{vars.NAME}}.
+// varPrefix marks a variable in a placeholder: {{vars.NAME}}.
 const varPrefix = "vars."
 
 var (
@@ -65,9 +62,9 @@ func invalid(format string, args ...any) error {
 
 // Normalize fills defaults and canonicalizes a definition before validation.
 func (d *Definition) Normalize() {
+	d.GroupID = strings.TrimSpace(d.GroupID)
 	d.Name = strings.TrimSpace(d.Name)
 	d.Description = strings.TrimSpace(d.Description)
-	d.Folder = normalizeFolder(d.Folder)
 	d.Kind = strings.ToLower(strings.TrimSpace(d.Kind))
 	d.Method = strings.ToUpper(strings.TrimSpace(d.Method))
 	d.URL = strings.TrimSpace(d.URL)
@@ -78,23 +75,7 @@ func (d *Definition) Normalize() {
 	if d.BodyType == BodyNone {
 		d.Body = ""
 	}
-	d.Auth.Type = strings.ToLower(strings.TrimSpace(d.Auth.Type))
-	if d.Auth.Type == "" {
-		d.Auth.Type = AuthNone
-	}
-	d.Auth.In = strings.ToLower(strings.TrimSpace(d.Auth.In))
-	d.Auth.Name = strings.TrimSpace(d.Auth.Name)
-	switch d.Auth.Type {
-	case AuthNone, AuthBearer:
-		d.Auth = Auth{Type: d.Auth.Type}
-	case AuthAPIKey:
-		if d.Auth.In == "" {
-			d.Auth.In = APIKeyInHeader
-		}
-		d.Auth.Username = ""
-	case AuthBasic:
-		d.Auth.Name, d.Auth.In = "", ""
-	}
+	normalizeAuth(&d.Auth)
 	for i := range d.Headers {
 		d.Headers[i].Name = strings.TrimSpace(d.Headers[i].Name)
 	}
@@ -132,19 +113,37 @@ func (d *Definition) Normalize() {
 	}
 }
 
-// Validate checks a normalized definition. The project is checked by the caller.
-func (d *Definition) Validate() error {
-	if d.ProjectID == "" {
-		return invalid("project_id is required")
+func normalizeAuth(a *Auth) {
+	a.Type = strings.ToLower(strings.TrimSpace(a.Type))
+	if a.Type == "" {
+		a.Type = AuthNone
 	}
+	a.In = strings.ToLower(strings.TrimSpace(a.In))
+	a.Name = strings.TrimSpace(a.Name)
+	switch a.Type {
+	case AuthNone, AuthBearer:
+		*a = Auth{Type: a.Type}
+	case AuthAPIKey:
+		if a.In == "" {
+			a.In = APIKeyInHeader
+		}
+		a.Username = ""
+	case AuthBasic:
+		a.Name, a.In = "", ""
+	}
+}
+
+// Validate checks a normalized standalone definition (or a method of a group without a base URL).
+func (d *Definition) Validate() error { return d.ValidateIn(nil) }
+
+// ValidateIn checks a normalized definition as a method of g (nil: standalone). In a group with a base
+// URL the URL is a path relative to it and the group's credentials are used, so the method has none.
+func (d *Definition) ValidateIn(g *Group) error {
 	if d.Name == "" || len(d.Name) > maxNameLen {
 		return invalid("name is required (max %d characters)", maxNameLen)
 	}
 	if len(d.Description) > maxDescriptionLen {
 		return invalid("description is too long (max %d characters)", maxDescriptionLen)
-	}
-	if err := validateFolder(d.Folder); err != nil {
-		return err
 	}
 	if d.Kind != KindQuery && d.Kind != KindAction {
 		return invalid("kind must be 'query' or 'action'")
@@ -152,7 +151,17 @@ func (d *Definition) Validate() error {
 	if !allowedMethods[d.Method] {
 		return invalid("method must be GET, POST, PUT, PATCH, DELETE or HEAD")
 	}
-	if _, ok := BaseVariable(d.URL); ok {
+	if g != nil && g.BaseURL != "" {
+		if d.URL != "" && d.URL[0] != '/' && d.URL[0] != '?' {
+			return invalid("in a group with a base url, url is a path that starts with / or ? (like /users?page={{page}})")
+		}
+		if d.Auth.Type != AuthNone {
+			return invalid("the method of a group with a base url uses the group's credentials: set auth on the group")
+		}
+		if err := validateURL(g.BaseURL + d.URL); err != nil {
+			return err
+		}
+	} else if _, ok := BaseVariable(d.URL); ok {
 		// The host then comes from a variable that can change without editing the connector, so the
 		// connector's own credentials (bound to its URL's origin) could end up elsewhere.
 		if d.Auth.Type != AuthNone {
@@ -164,19 +173,8 @@ func (d *Definition) Validate() error {
 	} else if err := validateURL(d.URL); err != nil {
 		return err
 	}
-	if len(d.Headers) > maxHeaders {
-		return invalid("too many headers (max %d)", maxHeaders)
-	}
-	for _, h := range d.Headers {
-		if !headerNameRe.MatchString(h.Name) {
-			return invalid("invalid header name %q", h.Name)
-		}
-		if forbiddenHeaders[strings.ToLower(h.Name)] {
-			return invalid("header %q cannot be set", h.Name)
-		}
-		if len(h.Value) > maxHeaderValueLen || strings.ContainsAny(h.Value, "\r\n\x00") {
-			return invalid("invalid value for header %q", h.Name)
-		}
+	if err := validateHeaders(d.Headers); err != nil {
+		return err
 	}
 	switch d.BodyType {
 	case BodyNone, BodyJSON, BodyForm, BodyText:
@@ -189,7 +187,7 @@ func (d *Definition) Validate() error {
 	if err := d.validateParams(); err != nil {
 		return err
 	}
-	if err := d.validateAuth(); err != nil {
+	if err := validateAuth(d.Auth); err != nil {
 		return err
 	}
 	if err := d.validateResponse(); err != nil {
@@ -200,6 +198,24 @@ func (d *Definition) Validate() error {
 	}
 	if d.TimeoutSeconds < 1 || d.TimeoutSeconds > maxTimeout {
 		return invalid("timeout_seconds must be between 1 and %d", maxTimeout)
+	}
+	return nil
+}
+
+func validateHeaders(headers []KeyValue) error {
+	if len(headers) > maxHeaders {
+		return invalid("too many headers (max %d)", maxHeaders)
+	}
+	for _, h := range headers {
+		if !headerNameRe.MatchString(h.Name) {
+			return invalid("invalid header name %q", h.Name)
+		}
+		if forbiddenHeaders[strings.ToLower(h.Name)] {
+			return invalid("header %q cannot be set", h.Name)
+		}
+		if len(h.Value) > maxHeaderValueLen || strings.ContainsAny(h.Value, "\r\n\x00") {
+			return invalid("invalid value for header %q", h.Name)
+		}
 	}
 	return nil
 }
@@ -244,43 +260,7 @@ func withBase(rawURL, value string) (string, error) {
 	return full, nil
 }
 
-// normalizeFolder trims every level and drops empty ones: " a / /b/ " → "a/b".
-func normalizeFolder(f string) string {
-	parts := strings.Split(f, "/")
-	out := parts[:0]
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return strings.Join(out, "/")
-}
-
-func validateFolder(f string) error {
-	if f == "" {
-		return nil
-	}
-	if len(f) > maxFolderLen {
-		return invalid("folder is too long (max %d characters)", maxFolderLen)
-	}
-	parts := strings.Split(f, "/")
-	if len(parts) > maxFolderDepth {
-		return invalid("folder has too many levels (max %d)", maxFolderDepth)
-	}
-	for _, p := range parts {
-		if len(p) > maxFolderSegment {
-			return invalid("folder names are limited to %d characters", maxFolderSegment)
-		}
-		for _, r := range p {
-			if r < 0x20 || r == 0x7f {
-				return invalid("folder must not contain control characters")
-			}
-		}
-	}
-	return nil
-}
-
-// VariableRefs returns the project variables a definition uses, without duplicates.
+// VariableRefs returns the variables a definition uses, without duplicates.
 func (d *Definition) VariableRefs() []string {
 	texts := []string{d.URL, d.Body}
 	for _, h := range d.Headers {
@@ -372,7 +352,7 @@ func (d *Definition) validateParams() error {
 				return invalid("malformed placeholder %q", m)
 			}
 			if strings.HasPrefix(sub[1], varPrefix) {
-				continue // checked against the project's variables by the service
+				continue // checked against the owner's variables by the service
 			}
 			if !declared[sub[1]] {
 				return invalid("placeholder {{%s}} is not a declared param", sub[1])
@@ -382,22 +362,22 @@ func (d *Definition) validateParams() error {
 	return nil
 }
 
-func (d *Definition) validateAuth() error {
-	switch d.Auth.Type {
+func validateAuth(a Auth) error {
+	switch a.Type {
 	case AuthNone, AuthBearer:
 	case AuthAPIKey:
-		if d.Auth.In != APIKeyInHeader && d.Auth.In != APIKeyInQuery {
+		if a.In != APIKeyInHeader && a.In != APIKeyInQuery {
 			return invalid("auth.in must be 'header' or 'query'")
 		}
-		if d.Auth.In == APIKeyInHeader {
-			if !headerNameRe.MatchString(d.Auth.Name) || forbiddenHeaders[strings.ToLower(d.Auth.Name)] {
+		if a.In == APIKeyInHeader {
+			if !headerNameRe.MatchString(a.Name) || forbiddenHeaders[strings.ToLower(a.Name)] {
 				return invalid("auth.name must be a valid header name")
 			}
-		} else if !paramNameRe.MatchString(strings.ReplaceAll(d.Auth.Name, "-", "_")) {
+		} else if !paramNameRe.MatchString(strings.ReplaceAll(a.Name, "-", "_")) {
 			return invalid("auth.name must be a valid query parameter name")
 		}
 	case AuthBasic:
-		if len(d.Auth.Username) > maxNameLen || strings.ContainsAny(d.Auth.Username, ":\r\n") {
+		if len(a.Username) > maxNameLen || strings.ContainsAny(a.Username, ":\r\n") {
 			return invalid("auth.username is not valid")
 		}
 	default:

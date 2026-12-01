@@ -109,7 +109,7 @@ func TestSchemaInlinesRefs(t *testing.T) {
 	s := idx.Schema(op)
 	raw, _ := json.Marshal(s)
 	text := string(raw)
-	if s.RequestBody == nil || !strings.Contains(text, `"project_id"`) || !strings.Contains(text, `"ConnectorRequest"`) {
+	if s.RequestBody == nil || !strings.Contains(text, `"group_id"`) || !strings.Contains(text, `"ConnectorRequest"`) {
 		t.Fatalf("request body not inlined: %s", text[:min(len(text), 500)])
 	}
 	if strings.Contains(text, `"$ref":"#/components/schemas/ConnectorRequest"`) {

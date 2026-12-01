@@ -51,29 +51,25 @@ func (m *memRepo) Get(_ context.Context, id string) (*Connector, error) {
 	return &cp, nil
 }
 
-func (m *memRepo) ListByProjects(_ context.Context, ids []string) ([]*Connector, error) {
+func (m *memRepo) listWhere(keep func(*Connector) bool) []*Connector {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []*Connector
 	for _, c := range m.items {
-		for _, id := range ids {
-			if c.ProjectID == id {
-				cp := *c
-				out = append(out, &cp)
-			}
+		if keep(c) {
+			cp := *c
+			out = append(out, &cp)
 		}
 	}
-	return out, nil
+	return out
 }
 
-func (m *memRepo) ListAll(ctx context.Context) ([]*Connector, error) {
-	m.mu.Lock()
-	var ids []string
-	for _, c := range m.items {
-		ids = append(ids, c.ProjectID)
-	}
-	m.mu.Unlock()
-	return m.ListByProjects(ctx, ids)
+func (m *memRepo) ListByOwner(_ context.Context, ownerID string) ([]*Connector, error) {
+	return m.listWhere(func(c *Connector) bool { return c.OwnerID == ownerID }), nil
+}
+
+func (m *memRepo) ListByGroup(_ context.Context, groupID string) ([]*Connector, error) {
+	return m.listWhere(func(c *Connector) bool { return c.GroupID == groupID }), nil
 }
 
 func (m *memRepo) Update(_ context.Context, c *Connector) (*Connector, error) {
@@ -134,7 +130,7 @@ func newTestService(t *testing.T) (*Service, *memRepo) {
 }
 
 func baseDef(url string) Definition {
-	return Definition{ProjectID: "p1", Name: "Users", Kind: KindQuery, Method: "GET", URL: url}
+	return Definition{Name: "Users", Kind: KindQuery, Method: "GET", URL: url}
 }
 
 // --- validation ---
@@ -176,7 +172,6 @@ func TestValidateDefinition(t *testing.T) {
 		"timeout too long":       func(d *Definition) { d.TimeoutSeconds = 120 },
 		"cache too long":         func(d *Definition) { d.CacheTTLSeconds = 99999 },
 		"missing name":           func(d *Definition) { d.Name = " " },
-		"missing project":        func(d *Definition) { d.ProjectID = "" },
 	}
 	for name, mut := range bad {
 		d := ok(mut)
@@ -466,13 +461,6 @@ func TestUpdateSecretRules(t *testing.T) {
 	if err != nil || c4.HasSecret {
 		t.Fatalf("clear: %+v, %v", c4, err)
 	}
-
-	// The project cannot change.
-	upd.ProjectID, upd.Secret = "p2", nil
-	c5, err := svc.Update(context.Background(), c4, upd)
-	if err != nil || c5.ProjectID != "p1" {
-		t.Fatalf("project changed: %+v, %v", c5, err)
-	}
 }
 
 func TestTestUsesStoredSecretOnlyOnSameOrigin(t *testing.T) {
@@ -488,11 +476,11 @@ func TestTestUsesStoredSecretOnlyOnSameOrigin(t *testing.T) {
 	}
 	draft := Input{Definition: c.Definition}
 	draft.URL = srv.URL + "/b"
-	if _, err := svc.Test(context.Background(), draft, c, nil); err != nil || auth != "Bearer stored" {
+	if _, err := svc.Test(context.Background(), draft, "u1", c, nil); err != nil || auth != "Bearer stored" {
 		t.Fatalf("same origin test: auth=%q err=%v", auth, err)
 	}
 	draft.URL = "https://attacker.example.net/"
-	if _, err := svc.Test(context.Background(), draft, c, nil); !errors.Is(err, ErrSecretOriginChanged) {
+	if _, err := svc.Test(context.Background(), draft, "u1", c, nil); !errors.Is(err, ErrSecretOriginChanged) {
 		t.Fatalf("other origin test: err = %v", err)
 	}
 }
@@ -575,7 +563,7 @@ func TestUpstreamErrorsAreGeneric(t *testing.T) {
 	// Real safe client: a loopback URL is blocked at dial time.
 	svc, err := func() (*Service, error) {
 		t.Setenv("SECRETS_ENCRYPTION_KEY", "")
-		return NewService(repo, nil)
+		return NewService(repo, nil, nil)
 	}()
 	if err != nil {
 		t.Fatal(err)

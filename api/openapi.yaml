@@ -102,12 +102,14 @@ tags:
       next request. The conversation is kept by the client and sent with every turn.
   - name: Connectors
     description: |
-      Saved HTTP requests to external APIs, defined from the panel and shared within a project. A `query`
-      connector reads data for widgets (results can be cached); an `action` connector triggers changes
-      and every run is recorded. Permissions come from the project membership: `connectors:read` (viewer),
-      `connectors:run` (operator) and `connectors:manage` (editor); the owner and admins have all of them.
-      A connector can sit in a `folder` and use the project's variables (`/v1/connector-variables`) as
-      `{{vars.NAME}}`, so tokens and base URLs are kept once per project.
+      Saved HTTP requests to external APIs, defined from the panel. A `query` connector reads data for
+      widgets (results can be cached); an `action` connector triggers changes and every run is recorded.
+      Connectors, groups and variables belong to the user who creates them: only that user and admins can
+      see, run or change them; anyone else gets `404`. A connector can be a method of a group
+      (`/v1/connector-groups`), e.g. "WhatsApp" with its methods "chats", "send message": a group with a
+      `base_url` holds the API's address, common headers and credentials, and its methods only give the
+      path. Connectors and groups can use the user's variables (`/v1/connector-variables`) as
+      `{{vars.NAME}}`.
       Requests leave from the API through a client that blocks loopback, link-local, cloud metadata and,
       unless `CONNECTORS_ALLOW_PRIVATE_NETWORKS=true`, private addresses; redirects are only followed
       within the same origin. Credentials are stored encrypted with `SECRETS_ENCRYPTION_KEY` and are never
@@ -6190,20 +6192,10 @@ paths:
       tags: [Connectors]
       operationId: listConnectors
       summary: List connectors
-      description: |
-        Connectors of every project where the caller has `connectors:read`. `url`, `headers`, `body` and the
-        auth settings other than `type` are only filled in for callers with `connectors:manage`.
-      parameters:
-        - name: project_id
-          in: query
-          required: false
-          description: Only connectors of this project (an empty list if the caller cannot read it).
-          schema:
-            type: string
-            format: uuid
+      description: The caller's connectors, by name. Methods of a group carry its `group_id`.
       responses:
         "200":
-          description: The visible connectors.
+          description: The caller's connectors.
           content:
             application/json:
               schema:
@@ -6219,9 +6211,9 @@ paths:
       operationId: createConnector
       summary: Create a connector
       description: |
-        Requires `connectors:manage` on `project_id`. A project the caller cannot see answers `404`.
-        `secret` is encrypted before it is stored and never returned; storing one needs
-        `SECRETS_ENCRYPTION_KEY` on the server (`503` otherwise).
+        Creates a connector of the caller, standalone or as a method of one of the caller's groups
+        (`group_id`; another user's group answers `404`). `secret` is encrypted before it is stored and
+        never returned; storing one needs `SECRETS_ENCRYPTION_KEY` on the server (`503` otherwise).
       requestBody:
         required: true
         content:
@@ -6239,10 +6231,8 @@ paths:
           $ref: "#/components/responses/ConnectorBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
         "404":
-          $ref: "#/components/responses/ProjectNotFoundJSON"
+          $ref: "#/components/responses/ConnectorGroupNotFound"
         "409":
           $ref: "#/components/responses/ConnectorNameExists"
         "500":
@@ -6256,10 +6246,12 @@ paths:
       operationId: testConnector
       summary: Run an unsaved connector definition
       description: |
-        Requires `connectors:manage` on `connector.project_id`. Sends the request once, without caching or
-        recording it, so the panel can try a definition and pick fields from the real response. With `connector_id`
-        (a connector of the same project) and no `secret`, the stored credentials are used, but only if the
-        URL keeps its scheme and host. Rate limited to 60 runs and tests per user per minute.
+        Sends the request once, without caching or recording it, so the panel can try a definition and pick
+        fields from the real response. It runs as a connector of the caller or, with `connector_id` (the
+        connector being edited), of that connector's owner: the group and variables used are that owner's.
+        In a group with a `base_url` the group's credentials are used; otherwise, with `connector_id` and no
+        `secret`, the connector's stored credentials are used, but only if the URL keeps its scheme and host.
+        Rate limited to 60 runs and tests per user per minute.
       requestBody:
         required: true
         content:
@@ -6287,10 +6279,8 @@ paths:
           $ref: "#/components/responses/ConnectorBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
         "404":
-          description: The project or `connector_id` is not visible to the caller, or belongs to another project.
+          description: "`connector_id` or `connector.group_id` is unknown or belongs to another user."
           content:
             application/json:
               schema:
@@ -6311,9 +6301,7 @@ paths:
       tags: [Connectors]
       operationId: getConnector
       summary: Get a connector
-      description: |
-        Requires `connectors:read` on the connector's project. Request details are only filled in for
-        callers with `connectors:manage` (see `listConnectors`).
+      description: The caller's connector (admins can get anyone's). Credentials are never returned.
       responses:
         "200":
           description: The connector.
@@ -6332,11 +6320,12 @@ paths:
       operationId: updateConnector
       summary: Update a connector
       description: |
-        Requires `connectors:manage`. Replaces the definition; `project_id` is ignored (a connector cannot
-        move between projects). `secret`: omitted keeps the stored one, `""` clears it, any other value
-        replaces it. Changing the URL's scheme, host or port while credentials are stored requires sending
-        `secret` again (`400`), so the stored credentials cannot be sent to another server. `auth.type`
-        `none` clears them.
+        Replaces the definition of the caller's connector (admins: anyone's). It keeps its owner and can move
+        to another group of that owner (`group_id`, `""` for none; another user's group answers `404`).
+        `secret`: omitted keeps the stored one, `""` clears it, any other value replaces it. Changing the
+        URL's scheme, host or port while credentials are stored requires sending `secret` again (`400`), so
+        the stored credentials cannot be sent to another server. `auth.type` `none` clears them, also when
+        the connector moves into a group with a `base_url`.
       requestBody:
         required: true
         content:
@@ -6354,10 +6343,14 @@ paths:
           $ref: "#/components/responses/ConnectorBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
         "404":
-          $ref: "#/components/responses/ConnectorNotFound"
+          description: The connector, or the group in `group_id`, is unknown or belongs to another user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: group not found
         "409":
           $ref: "#/components/responses/ConnectorNameExists"
         "500":
@@ -6368,14 +6361,12 @@ paths:
       tags: [Connectors]
       operationId: deleteConnector
       summary: Delete a connector
-      description: Requires `connectors:manage`. Also deletes its run history.
+      description: "Deletes the caller's connector (admins: anyone's) and its run history."
       responses:
         "204":
           description: Deleted.
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
         "404":
           $ref: "#/components/responses/ConnectorNotFound"
         "500":
@@ -6389,10 +6380,10 @@ paths:
       operationId: runConnector
       summary: Run a connector
       description: |
-        `query` connectors need `connectors:read`; `action` connectors need `connectors:run` and every run
-        is recorded (see `listConnectorRuns`). Query results are cached for `cache_ttl_seconds` per
-        parameter values (`cached: true`). Callers without `connectors:manage` do not get `body` when the
-        connector has a response mapping, only `mapped`. The values go inside `params`; any other field is
+        Runs the caller's connector (admins: anyone's). A method of a group is sent to the group's
+        `base_url` with the group's headers and credentials. Every run of an `action` connector is recorded
+        (see `listConnectorRuns`). Query results are cached for `cache_ttl_seconds` per parameter values
+        and group version (`cached: true`). The values go inside `params`; any other field is
         refused with `400`, so values sent at the top level are not silently ignored (the connector would
         run with its defaults). Rate limited to 60 runs and tests per user per minute.
       requestBody:
@@ -6415,12 +6406,10 @@ paths:
           $ref: "#/components/responses/ConnectorBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
         "404":
           $ref: "#/components/responses/ConnectorNotFound"
         "409":
-          description: The connector uses authentication but has no credentials stored.
+          description: The connector (or its group) uses authentication but has no credentials stored.
           content:
             application/json:
               schema:
@@ -6444,7 +6433,7 @@ paths:
       operationId: listConnectorRuns
       summary: List an action connector's runs
       description: |
-        Requires `connectors:read`. Latest runs first; the last 200 per connector are kept. Only `action`
+        Runs of the caller's connector (admins: anyone's). Latest runs first; the last 200 per connector are kept. Only `action`
         connectors record runs. Parameters marked `sensitive` are shown as `***`.
       parameters:
         - name: limit
@@ -6475,34 +6464,21 @@ paths:
     get:
       tags: [Connectors]
       operationId: listConnectorVariables
-      summary: List a project's connector variables
+      summary: List connector variables
       description: |
-        Requires `connectors:manage` on `project_id`. Values shared by the project's connectors, used as
-        `{{vars.NAME}}`. The value of secret variables is never returned (`value` is `""`).
-      parameters:
-        - name: project_id
-          in: query
-          required: true
-          schema:
-            type: string
-            format: uuid
+        The caller's variables, shared by their connectors and groups and used as `{{vars.NAME}}`. The
+        value of secret variables is never returned (`value` is `""`).
       responses:
         "200":
-          description: The project's variables, by name.
+          description: The caller's variables, by name.
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/ConnectorVariable"
-        "400":
-          $ref: "#/components/responses/BadRequestJSON"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
-        "404":
-          $ref: "#/components/responses/ProjectNotFoundJSON"
         "500":
           $ref: "#/components/responses/InternalErrorJSON"
     post:
@@ -6510,9 +6486,9 @@ paths:
       operationId: createConnectorVariable
       summary: Create a connector variable
       description: |
-        Requires `connectors:manage` on `project_id`. A secret variable is encrypted before it is stored
-        (needs `SECRETS_ENCRYPTION_KEY`, `503` otherwise), is never returned, is hidden in connector
-        responses and is only sent to its `allowed_origins`. At most 100 variables per project.
+        Creates a variable of the caller. A secret variable is encrypted before it is stored (needs
+        `SECRETS_ENCRYPTION_KEY`, `503` otherwise), is never returned, is hidden in connector responses and
+        is only sent to its `allowed_origins`. At most 100 variables per user.
       requestBody:
         required: true
         content:
@@ -6530,10 +6506,6 @@ paths:
           $ref: "#/components/responses/ConnectorVariableBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
-        "404":
-          $ref: "#/components/responses/ProjectNotFoundJSON"
         "409":
           $ref: "#/components/responses/ConnectorVariableConflict"
         "500":
@@ -6548,7 +6520,7 @@ paths:
       tags: [Connectors]
       operationId: getConnectorVariable
       summary: Get a connector variable
-      description: Requires `connectors:manage` on the variable's project. A secret value is never returned.
+      description: "The caller's variable (admins: anyone's). A secret value is never returned."
       responses:
         "200":
           description: The variable.
@@ -6558,8 +6530,6 @@ paths:
                 $ref: "#/components/schemas/ConnectorVariable"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
         "404":
           $ref: "#/components/responses/ConnectorVariableNotFound"
         "500":
@@ -6569,10 +6539,10 @@ paths:
       operationId: updateConnectorVariable
       summary: Update a connector variable
       description: |
-        Requires `connectors:manage`. `project_id` is ignored. `value` omitted keeps the stored one, except
-        when switching between secret and plain or adding an allowed origin to a secret variable: then
-        `value` must be sent again (`400`), so whoever edits it cannot send or reveal a secret they do not
-        know. Renaming a variable that connectors use answers `409`.
+        Changes the caller's variable (admins: anyone's). `value` omitted keeps the stored one, except when
+        switching between secret and plain or adding an allowed origin to a secret variable: then `value`
+        must be sent again (`400`), so whoever edits it cannot send or reveal a secret they do not know.
+        Renaming a variable that connectors or groups use answers `409`.
       requestBody:
         required: true
         content:
@@ -6590,8 +6560,6 @@ paths:
           $ref: "#/components/responses/ConnectorVariableBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
         "404":
           $ref: "#/components/responses/ConnectorVariableNotFound"
         "409":
@@ -6604,14 +6572,12 @@ paths:
       tags: [Connectors]
       operationId: deleteConnectorVariable
       summary: Delete a connector variable
-      description: Requires `connectors:manage`. A variable that connectors use cannot be deleted (`409`).
+      description: "Deletes the caller's variable (admins: anyone's). One that connectors or groups use cannot be deleted (`409`)."
       responses:
         "204":
           description: Deleted.
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
         "404":
           $ref: "#/components/responses/ConnectorVariableNotFound"
         "409":
@@ -6619,6 +6585,128 @@ paths:
         "500":
           $ref: "#/components/responses/InternalErrorJSON"
 
+
+  /v1/connector-groups:
+    get:
+      tags: [Connectors]
+      operationId: listConnectorGroups
+      summary: List connector groups
+      description: The caller's groups, by name. Credentials are never returned (`has_secret` says if they are stored).
+      responses:
+        "200":
+          description: The caller's groups.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ConnectorGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
+    post:
+      tags: [Connectors]
+      operationId: createConnectorGroup
+      summary: Create a connector group
+      description: |
+        Creates a group of the caller: a set of methods of the same external API. With a `base_url`, its
+        methods give only a path and use the group's headers and credentials; `secret` is encrypted before
+        it is stored (needs `SECRETS_ENCRYPTION_KEY`, `503` otherwise), never returned and only sent to the
+        `base_url`. At most 200 groups per user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConnectorGroupRequest"
+      responses:
+        "201":
+          description: Group created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectorGroup"
+        "400":
+          $ref: "#/components/responses/ConnectorGroupBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/ConnectorGroupConflict"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
+        "503":
+          $ref: "#/components/responses/SecretsNotConfigured"
+
+  /v1/connector-groups/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ConnectorGroupIDPath"
+    get:
+      tags: [Connectors]
+      operationId: getConnectorGroup
+      summary: Get a connector group
+      description: "The caller's group (admins: anyone's). Credentials are never returned."
+      responses:
+        "200":
+          description: The group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectorGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/ConnectorGroupNotFound"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
+    put:
+      tags: [Connectors]
+      operationId: updateConnectorGroup
+      summary: Update a connector group
+      description: |
+        Replaces the caller's group (admins: anyone's). `secret`: omitted keeps the stored one, `""` clears
+        it, any other value replaces it. Changing the scheme, host or port of `base_url` while credentials
+        are stored requires sending `secret` again (`400`). A group with methods cannot gain or lose its
+        `base_url` (`409`): their URLs are paths relative to it, or full URLs without it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConnectorGroupRequest"
+      responses:
+        "200":
+          description: The updated group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectorGroup"
+        "400":
+          $ref: "#/components/responses/ConnectorGroupBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/ConnectorGroupNotFound"
+        "409":
+          $ref: "#/components/responses/ConnectorGroupConflict"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
+        "503":
+          $ref: "#/components/responses/SecretsNotConfigured"
+    delete:
+      tags: [Connectors]
+      operationId: deleteConnectorGroup
+      summary: Delete a connector group
+      description: "Deletes the caller's group (admins: anyone's) together with its methods and their run history."
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/ConnectorGroupNotFound"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
   /v1/service-monitors:
     get:
       tags: [Service monitors]
@@ -7208,6 +7296,14 @@ components:
       schema:
         type: string
         format: uuid
+    ConnectorGroupIDPath:
+      name: id
+      in: path
+      required: true
+      description: Connector group ID.
+      schema:
+        type: string
+        format: uuid
     MonitorIDPath:
       name: id
       in: path
@@ -7327,26 +7423,19 @@ components:
 
   responses:
     ConnectorNotFound:
-      description: Unknown connector, or one in a project where the caller lacks `connectors:read`.
+      description: Unknown connector, or one of another user (admins can open anyone's).
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
           example:
             error: connector not found
-    ProjectNotFoundJSON:
-      description: Unknown project, or one the caller cannot see.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/Error"
-          example:
-            error: project not found
     ConnectorBadRequest:
       description: |
         Invalid JSON, definition or parameter values (the message says which); the URL's scheme or host
         changed while credentials are stored and `secret` was not sent again; a `{{vars.NAME}}` that the
-        project does not define; or a secret variable that is not allowed for the URL's origin.
+        owner does not define; a secret variable that is not allowed for the URL's origin; or, in a group
+        with a `base_url`, a URL that is not a path or a method with its own `auth`.
       content:
         application/json:
           schema:
@@ -7354,7 +7443,7 @@ components:
           example:
             error: "invalid connector: placeholders are not allowed in the url host"
     ConnectorVariableNotFound:
-      description: Unknown variable, or one in a project where the caller lacks `connectors:read`.
+      description: Unknown variable, or one of another user (admins can open anyone's).
       content:
         application/json:
           schema:
@@ -7373,7 +7462,7 @@ components:
             error: "the value must be entered again: adding allowed origin https://api.example.com"
     ConnectorVariableConflict:
       description: |
-        Another variable of the project has this name, or connectors use the variable (deleting or
+        Another variable of the user has this name, or connectors or groups use the variable (deleting or
         renaming it would break them; the message lists them).
       content:
         application/json:
@@ -7382,13 +7471,43 @@ components:
           example:
             error: "the variable is used by connectors: DNS records, Purge cache"
     ConnectorNameExists:
-      description: Another connector of the project has this name.
+      description: Another connector of the same group (or standalone, of the same user) has this name.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
           example:
-            error: a connector with this name already exists in the project
+            error: a connector with this name already exists in the group
+    ConnectorGroupNotFound:
+      description: Unknown group, or one of another user (admins can open anyone's).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: group not found
+    ConnectorGroupBadRequest:
+      description: |
+        Invalid JSON, name, base URL, header or auth (the message says which); credentials without a
+        `base_url`; the `base_url` host changed while credentials are stored and `secret` was not sent
+        again; or a `{{vars.NAME}}` in the headers that the user does not define or that is secret and not
+        allowed for the `base_url`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "invalid connector: a group needs a base_url to hold credentials: they are only sent to it"
+    ConnectorGroupConflict:
+      description: |
+        Another group of the user has this name, or the group has methods and the change would add or
+        remove its `base_url` (the message lists them).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "the group has methods: adding or removing the base url would break chats, send message"
     SecretsNotConfigured:
       description: "`SECRETS_ENCRYPTION_KEY` is not set on the server, so credentials cannot be stored or used."
       content:
@@ -10247,26 +10366,21 @@ components:
 
     ConnectorRequest:
       type: object
-      required: [project_id, name, kind, method, url]
+      required: [name, kind, method, url]
       properties:
-        project_id:
+        group_id:
           type: string
-          format: uuid
-          description: Ignored on update.
+          description: |
+            Group (of the same user) the connector is a method of; `""` or omitted for a standalone
+            connector.
+          examples: ["", "3f0c6b7e-1d2a-4c55-9e1b-7a9d2f4e8c10"]
         name:
           type: string
           maxLength: 100
-          description: Unique within the project.
+          description: Unique within its group (or among the user's standalone connectors).
         description:
           type: string
           maxLength: 500
-        folder:
-          type: string
-          maxLength: 200
-          default: ""
-          description: |
-            Folder that groups the connector in the panel; `/` separates levels (at most 5, 50 characters
-            each), e.g. `Cloudflare/DNS`. Spaces around levels and empty levels are dropped; `""` is the top.
         kind:
           type: string
           enum: [query, action]
@@ -10282,13 +10396,17 @@ components:
             credentials in the URL: use `auth` or a secret variable. The URL may also start with a plain
             variable holding the base URL (`{{vars.API}}/users`); the result is checked like a fixed URL on
             every run, and such a connector cannot have its own credentials (`auth.type` must be `none`).
-          examples: ["https://api.example.com/v1/users/{{id}}?limit={{limit}}", "{{vars.API}}/v1/users/{{id}}"]
+            In a group with a `base_url`, the URL is a path that starts with `/` or `?` and is appended to
+            it (a full URL under the base is turned into that path), and `auth.type` must be `none`: the
+            group's credentials are used.
+          examples: ["https://api.example.com/v1/users/{{id}}?limit={{limit}}", "{{vars.API}}/v1/users/{{id}}", "/chats?limit={{n}}"]
         headers:
           type: array
           maxItems: 30
           description: |
             Values may contain placeholders, also `{{vars.NAME}}` (e.g. `Bearer {{vars.TOKEN}}`). `Host`, `Content-Length`, `Transfer-Encoding`, `Connection` and
-            other hop-by-hop headers cannot be set.
+            other hop-by-hop headers cannot be set. In a group, they are sent after the group's headers and
+            win over one with the same name.
           items:
             type: object
             required: [name, value]
@@ -10340,14 +10458,18 @@ components:
       allOf:
         - $ref: "#/components/schemas/ConnectorRequest"
         - type: object
-          required: [id, has_secret, created_at, updated_at]
+          required: [id, owner_id, group_id, has_secret, created_at, updated_at]
           properties:
             id:
               type: string
               format: uuid
+            owner_id:
+              type: string
+              format: uuid
+              description: The user the connector belongs to.
             has_secret:
               type: boolean
-              description: Whether credentials are stored. The secret itself is never returned.
+              description: Whether the connector's own credentials are stored (a method of a group with a `base_url` uses the group's). The secret itself is never returned.
             created_by:
               type: string
               format: uuid
@@ -10360,16 +10482,12 @@ components:
 
     ConnectorVariableRequest:
       type: object
-      required: [project_id, name]
+      required: [name]
       properties:
-        project_id:
-          type: string
-          format: uuid
-          description: Ignored on update.
         name:
           type: string
           pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
-          description: Unique within the project; used as `{{vars.NAME}}`.
+          description: Unique among the user's variables; used as `{{vars.NAME}}`.
         description:
           type: string
           maxLength: 500
@@ -10396,12 +10514,12 @@ components:
 
     ConnectorVariable:
       type: object
-      required: [id, project_id, name, description, secret, value, has_value, allowed_origins, created_at, updated_at]
+      required: [id, owner_id, name, description, secret, value, has_value, allowed_origins, created_at, updated_at]
       properties:
         id:
           type: string
           format: uuid
-        project_id:
+        owner_id:
           type: string
           format: uuid
         name:
@@ -10429,6 +10547,71 @@ components:
         updated_at:
           type: string
           format: date-time
+
+    ConnectorGroupRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          description: Unique among the user's groups, e.g. `WhatsApp`.
+        description:
+          type: string
+          maxLength: 500
+        base_url:
+          type: string
+          maxLength: 2048
+          default: ""
+          description: |
+            Absolute `http`/`https` URL without placeholders, query or fragment (a trailing `/` is dropped),
+            e.g. `https://wa.example.com/api`. The methods' paths are appended to it. `""`: the methods
+            keep full URLs and the group cannot hold credentials.
+        headers:
+          type: array
+          maxItems: 30
+          description: |
+            Sent by every method, before the method's own headers. Values may use `{{vars.NAME}}` but not
+            params. The same headers as in connectors cannot be set.
+          items:
+            type: object
+            required: [name, value]
+            properties:
+              name:
+                type: string
+              value:
+                type: string
+        auth:
+          $ref: "#/components/schemas/ConnectorAuth"
+        secret:
+          type: string
+          maxLength: 4096
+          writeOnly: true
+          description: |
+            Token, API key or password used by every method; only sent to `base_url`. Omitted keeps the
+            stored one (update), `""` clears it.
+
+    ConnectorGroup:
+      allOf:
+        - $ref: "#/components/schemas/ConnectorGroupRequest"
+        - type: object
+          required: [id, owner_id, base_url, headers, auth, has_secret, created_at, updated_at]
+          properties:
+            id:
+              type: string
+              format: uuid
+            owner_id:
+              type: string
+              format: uuid
+            has_secret:
+              type: boolean
+              description: Whether credentials are stored. The secret itself is never returned.
+            created_at:
+              type: string
+              format: date-time
+            updated_at:
+              type: string
+              format: date-time
 
     ConnectorRunParams:
       type: object

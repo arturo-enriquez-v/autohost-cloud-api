@@ -24,12 +24,12 @@ func NewConnectorVariableRepository(db *sqlx.DB) *ConnectorVariableRepository {
 	return &ConnectorVariableRepository{db: db}
 }
 
-const connectorVariableColumns = `id, project_id, name, description, secret, value, value_ciphertext,
+const connectorVariableColumns = `id, owner_id, name, description, secret, value, value_ciphertext,
 	allowed_origins, COALESCE(created_by::text, '') AS created_by, created_at, updated_at`
 
 type connectorVariableRow struct {
 	ID              string         `db:"id"`
-	ProjectID       string         `db:"project_id"`
+	OwnerID         string         `db:"owner_id"`
 	Name            string         `db:"name"`
 	Description     string         `db:"description"`
 	Secret          bool           `db:"secret"`
@@ -47,7 +47,7 @@ func (r connectorVariableRow) toDomain() *connectors.Variable {
 		origins = []string{}
 	}
 	return &connectors.Variable{
-		ID: r.ID, ProjectID: r.ProjectID, Name: r.Name, Description: r.Description, Secret: r.Secret,
+		ID: r.ID, OwnerID: r.OwnerID, Name: r.Name, Description: r.Description, Secret: r.Secret,
 		Value: r.Value, ValueCipher: r.ValueCiphertext, HasValue: !r.Secret || r.ValueCiphertext != "",
 		AllowedOrigins: origins, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
@@ -64,10 +64,10 @@ func mapVariableErr(err error) error {
 	return err
 }
 
-func (r *ConnectorVariableRepository) ListVariables(ctx context.Context, projectID string) ([]*connectors.Variable, error) {
+func (r *ConnectorVariableRepository) ListVariables(ctx context.Context, ownerID string) ([]*connectors.Variable, error) {
 	var rows []connectorVariableRow
 	if err := r.db.SelectContext(ctx, &rows,
-		`SELECT `+connectorVariableColumns+` FROM connector_variables WHERE project_id = $1 ORDER BY name`, projectID); err != nil {
+		`SELECT `+connectorVariableColumns+` FROM connector_variables WHERE owner_id = $1 ORDER BY name`, ownerID); err != nil {
 		return nil, err
 	}
 	out := make([]*connectors.Variable, 0, len(rows))
@@ -88,11 +88,11 @@ func (r *ConnectorVariableRepository) GetVariable(ctx context.Context, id string
 func (r *ConnectorVariableRepository) CreateVariable(ctx context.Context, v *connectors.Variable) (*connectors.Variable, error) {
 	var row connectorVariableRow
 	err := r.db.GetContext(ctx, &row, `
-		INSERT INTO connector_variables (id, project_id, name, description, secret, value, value_ciphertext,
+		INSERT INTO connector_variables (id, owner_id, name, description, secret, value, value_ciphertext,
 			allowed_origins, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING `+connectorVariableColumns,
-		v.ID, v.ProjectID, v.Name, v.Description, v.Secret, v.Value, v.ValueCipher,
+		v.ID, v.OwnerID, v.Name, v.Description, v.Secret, v.Value, v.ValueCipher,
 		pq.Array(v.AllowedOrigins), nullableUUID(v.CreatedBy))
 	if err != nil {
 		return nil, mapVariableErr(err)

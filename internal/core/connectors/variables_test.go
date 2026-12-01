@@ -21,12 +21,12 @@ type memVarRepo struct {
 
 func newMemVarRepo() *memVarRepo { return &memVarRepo{items: map[string]*Variable{}} }
 
-func (m *memVarRepo) ListVariables(_ context.Context, projectID string) ([]*Variable, error) {
+func (m *memVarRepo) ListVariables(_ context.Context, ownerID string) ([]*Variable, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []*Variable
 	for _, v := range m.items {
-		if v.ProjectID == projectID {
+		if v.OwnerID == ownerID {
 			cp := *v
 			out = append(out, &cp)
 		}
@@ -49,7 +49,7 @@ func (m *memVarRepo) CreateVariable(_ context.Context, v *Variable) (*Variable, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.items {
-		if e.ProjectID == v.ProjectID && e.Name == v.Name && e.ID != v.ID {
+		if e.OwnerID == v.OwnerID && e.Name == v.Name && e.ID != v.ID {
 			return nil, ErrVariableExists
 		}
 	}
@@ -78,9 +78,6 @@ func newVarTestService(t *testing.T) (*Service, *memRepo) {
 
 func mustVar(t *testing.T, svc *Service, in VariableInput) *Variable {
 	t.Helper()
-	if in.ProjectID == "" {
-		in.ProjectID = "p1"
-	}
 	v, err := svc.CreateVariable(context.Background(), in, "u1")
 	if err != nil {
 		t.Fatalf("create variable %s: %v", in.Name, err)
@@ -207,8 +204,10 @@ func TestBaseURLVariable(t *testing.T) {
 
 func TestUndefinedVariableIsRefused(t *testing.T) {
 	svc, _ := newVarTestService(t)
-	// Defined in another project only.
-	mustVar(t, svc, VariableInput{ProjectID: "p2", Name: "TOKEN", Value: strp("x")})
+	// Defined by another user only.
+	if _, err := svc.CreateVariable(context.Background(), VariableInput{Name: "TOKEN", Value: strp("x")}, "u2"); err != nil {
+		t.Fatal(err)
+	}
 	in := Input{Definition: baseDef("https://api.example.com/{{vars.TOKEN}}")}
 	if _, err := svc.Create(context.Background(), in, "u1"); !errors.Is(err, ErrInvalidParams) {
 		t.Fatalf("err = %v, want ErrInvalidParams", err)
@@ -218,14 +217,14 @@ func TestUndefinedVariableIsRefused(t *testing.T) {
 func TestVariableUpdateRules(t *testing.T) {
 	svc, _ := newVarTestService(t)
 	ctx := context.Background()
-	if _, err := svc.CreateVariable(ctx, VariableInput{ProjectID: "p1", Name: "T", Secret: true, Value: strp("x")}, "u1"); !errors.Is(err, ErrInvalid) {
+	if _, err := svc.CreateVariable(ctx, VariableInput{Name: "T", Secret: true, Value: strp("x")}, "u1"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("secret without origins: err = %v", err)
 	}
-	if _, err := svc.CreateVariable(ctx, VariableInput{ProjectID: "p1", Name: "T", Secret: true, AllowedOrigins: []string{"https://a.example.com"}}, "u1"); !errors.Is(err, ErrInvalid) {
+	if _, err := svc.CreateVariable(ctx, VariableInput{Name: "T", Secret: true, AllowedOrigins: []string{"https://a.example.com"}}, "u1"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("secret without value: err = %v", err)
 	}
 	for _, o := range []string{"ftp://a.example.com", "https://a.example.com/path", "a.example.com"} {
-		if _, err := svc.CreateVariable(ctx, VariableInput{ProjectID: "p1", Name: "T", Secret: true, Value: strp("x"), AllowedOrigins: []string{o}}, "u1"); !errors.Is(err, ErrInvalid) {
+		if _, err := svc.CreateVariable(ctx, VariableInput{Name: "T", Secret: true, Value: strp("x"), AllowedOrigins: []string{o}}, "u1"); !errors.Is(err, ErrInvalid) {
 			t.Errorf("origin %q: err = %v", o, err)
 		}
 	}
@@ -251,10 +250,10 @@ func TestVariableUpdateRules(t *testing.T) {
 	if _, err := svc.UpdateVariable(ctx, v, withValue); err != nil {
 		t.Errorf("adding an origin with the value: %v", err)
 	}
-	if _, err := svc.CreateVariable(ctx, VariableInput{ProjectID: "p1", Name: "bad-name", Value: strp("x")}, "u1"); !errors.Is(err, ErrInvalid) {
+	if _, err := svc.CreateVariable(ctx, VariableInput{Name: "bad-name", Value: strp("x")}, "u1"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("bad name: err = %v", err)
 	}
-	if _, err := svc.CreateVariable(ctx, VariableInput{ProjectID: "p1", Name: "N", Value: strp("a\nb")}, "u1"); !errors.Is(err, ErrInvalid) {
+	if _, err := svc.CreateVariable(ctx, VariableInput{Name: "N", Value: strp("a\nb")}, "u1"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("line break in value: err = %v", err)
 	}
 }
@@ -314,23 +313,5 @@ func TestQueryCacheFollowsVariableValues(t *testing.T) {
 	}
 	if hits != 2 || res.Cached {
 		t.Fatalf("a new variable value used the cached result (hits %d)", hits)
-	}
-}
-
-func TestFolderNormalizeAndValidate(t *testing.T) {
-	d := baseDef("https://api.example.com/")
-	d.Folder = "  Cloudflare / /DNS/ "
-	d.Normalize()
-	if d.Folder != "Cloudflare/DNS" {
-		t.Errorf("folder = %q", d.Folder)
-	}
-	if err := d.Validate(); err != nil {
-		t.Errorf("valid folder: %v", err)
-	}
-	for _, f := range []string{"a/b/c/d/e/f", strings.Repeat("x", 51), "a\tb"} {
-		d.Folder = f
-		if err := d.Validate(); !errors.Is(err, ErrInvalid) {
-			t.Errorf("folder %q: err = %v", f, err)
-		}
 	}
 }

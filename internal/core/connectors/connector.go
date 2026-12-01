@@ -3,7 +3,8 @@
 
 // Package connectors holds connectors: HTTP requests to external APIs that users define from the web
 // panel (URL, method, headers, body, parameters and credentials) and run from it, without new Go code.
-// A connector belongs to a project and is shared with its members. "query" connectors read data for
+// A connector belongs to the user who created it and can sit in a group: a set of methods of the same
+// external API that share its base URL, headers and credentials. "query" connectors read data for
 // widgets and can be cached; "action" connectors trigger changes and every run is recorded.
 package connectors
 
@@ -58,7 +59,7 @@ const (
 
 var (
 	ErrNotFound      = errors.New("connector not found")
-	ErrNameExists    = errors.New("a connector with this name already exists in the project")
+	ErrNameExists    = errors.New("a connector with this name already exists in the group")
 	ErrInvalid       = errors.New("invalid connector")
 	ErrInvalidParams = errors.New("invalid parameters")
 	// ErrSecretRequired: the connector uses authentication but has no credentials stored.
@@ -71,8 +72,13 @@ var (
 	// ErrUpstream wraps failures to reach the external API (DNS, connection, timeout, blocked address).
 	ErrUpstream = errors.New("could not reach the external API")
 
+	ErrGroupNotFound = errors.New("group not found")
+	ErrGroupExists   = errors.New("a group with this name already exists")
+	// ErrGroupInUse: the change would break the group's methods (switching between a base URL and none).
+	ErrGroupInUse = errors.New("the group has methods")
+
 	ErrVariableNotFound = errors.New("variable not found")
-	ErrVariableExists   = errors.New("a variable with this name already exists in the project")
+	ErrVariableExists   = errors.New("a variable with this name already exists")
 	// ErrVariableInUse: deleting or renaming a variable that connectors reference would break them.
 	ErrVariableInUse = errors.New("the variable is used by connectors")
 	// ErrVariableValueRequired: the value must be entered again (adding allowed origins to a secret
@@ -128,11 +134,11 @@ type ResponseMapping struct {
 
 // Definition is the part of a connector a user edits.
 type Definition struct {
-	ProjectID   string `json:"project_id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	// Folder groups connectors in the panel; "/" separates levels ("Cloudflare/DNS"), "" is the top.
-	Folder          string          `json:"folder"`
+	// GroupID is the group the connector is a method of; "" for a standalone connector. In a group with a
+	// base URL, URL is a path relative to it ("/chats?limit={{n}}") and the group's credentials are used.
+	GroupID         string          `json:"group_id"`
+	Name            string          `json:"name"`
+	Description     string          `json:"description"`
 	Kind            string          `json:"kind"`
 	Method          string          `json:"method"`
 	URL             string          `json:"url"`
@@ -148,7 +154,8 @@ type Definition struct {
 
 // Connector is a stored connector. The encrypted secret is never serialized.
 type Connector struct {
-	ID string `json:"id"`
+	ID      string `json:"id"`
+	OwnerID string `json:"owner_id"`
 	Definition
 	HasSecret        bool      `json:"has_secret"`
 	SecretCiphertext string    `json:"-"`
@@ -174,8 +181,8 @@ type Run struct {
 type Repository interface {
 	Create(ctx context.Context, c *Connector) (*Connector, error)
 	Get(ctx context.Context, id string) (*Connector, error)
-	ListByProjects(ctx context.Context, projectIDs []string) ([]*Connector, error)
-	ListAll(ctx context.Context) ([]*Connector, error)
+	ListByOwner(ctx context.Context, ownerID string) ([]*Connector, error)
+	ListByGroup(ctx context.Context, groupID string) ([]*Connector, error)
 	Update(ctx context.Context, c *Connector) (*Connector, error)
 	Delete(ctx context.Context, id string) error
 	// InsertRun stores a run and keeps at most keep runs per connector.

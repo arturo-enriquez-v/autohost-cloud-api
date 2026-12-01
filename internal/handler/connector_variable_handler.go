@@ -4,19 +4,17 @@
 package handler
 
 import (
-	"log"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/connectors"
-	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 )
 
-// VariableRoutes serves /v1/connector-variables: values shared by a project's connectors. Every route
-// needs connectors:manage on the variable's project, the same permission that edits connectors.
+// VariableRoutes serves /v1/connector-variables: values shared by the caller's connectors and groups.
+// A variable belongs to the user who created it; only they and admins can see or change it.
 func (h *ConnectorHandler) VariableRoutes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.Auth)
@@ -28,39 +26,22 @@ func (h *ConnectorHandler) VariableRoutes() chi.Router {
 	return r
 }
 
-// loadVariable returns the variable in {id} if the caller can manage its project's connectors: 404 when
-// the project is not visible, 403 when it is but connectors:manage is missing.
+// loadVariable returns the variable in {id}, or writes a 404 and returns nil.
 func (h *ConnectorHandler) loadVariable(w http.ResponseWriter, r *http.Request) *connectors.Variable {
-	claims := middleware.GetClaims(r.Context())
 	v, err := h.svc.GetVariable(r.Context(), chi.URLParam(r, "id"))
+	if err == nil && !h.canAccess(r, v.OwnerID) {
+		err = connectors.ErrVariableNotFound
+	}
 	if err != nil {
 		writeConnectorError(w, err, "get variable")
-		return nil
-	}
-	perms, err := h.projectPerms(r.Context(), claims.UserID, v.ProjectID)
-	if err != nil {
-		log.Printf("[ERROR] connectors: permissions for variable %s: %v", v.ID, err)
-		response.RespondError(w, http.StatusInternalServerError, "could not check permissions")
-		return nil
-	}
-	if !identity.HasPermission(perms, identity.PermConnectorsRead) {
-		response.RespondError(w, http.StatusNotFound, "variable not found")
-		return nil
-	}
-	if !identity.HasPermission(perms, identity.PermConnectorsManage) {
-		response.RespondError(w, http.StatusForbidden, "forbidden: requires "+identity.PermConnectorsManage)
 		return nil
 	}
 	return v
 }
 
-// ListVariables returns the variables of ?project_id. Secret values are never returned.
+// ListVariables returns the caller's variables. Secret values are never returned.
 func (h *ConnectorHandler) ListVariables(w http.ResponseWriter, r *http.Request) {
-	projectID := r.URL.Query().Get("project_id")
-	if !h.requireProjectManage(w, r, projectID) {
-		return
-	}
-	list, err := h.svc.ListVariables(r.Context(), projectID)
+	list, err := h.svc.ListVariables(r.Context(), middleware.GetClaims(r.Context()).UserID)
 	if err != nil {
 		writeConnectorError(w, err, "list variables")
 		return
@@ -78,16 +59,12 @@ func (h *ConnectorHandler) GetVariable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ConnectorHandler) CreateVariable(w http.ResponseWriter, r *http.Request) {
-	claims := middleware.GetClaims(r.Context())
 	var in connectors.VariableInput
 	if err := decodeJSON(r, &in); err != nil {
 		response.RespondError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if !h.requireProjectManage(w, r, in.ProjectID) {
-		return
-	}
-	v, err := h.svc.CreateVariable(r.Context(), in, claims.UserID)
+	v, err := h.svc.CreateVariable(r.Context(), in, middleware.GetClaims(r.Context()).UserID)
 	if err != nil {
 		writeConnectorError(w, err, "create variable")
 		return

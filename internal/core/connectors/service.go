@@ -39,6 +39,7 @@ type Input struct {
 type Service struct {
 	repo   Repository
 	vars   VariableRepository
+	groups GroupRepository
 	box    *secretbox.Box
 	client Doer
 	cache  *resultCache
@@ -48,7 +49,7 @@ type Service struct {
 // NewService builds the service from the environment: SECRETS_ENCRYPTION_KEY (an invalid key stops the
 // API from starting; a missing one only disables storing credentials) and
 // CONNECTORS_ALLOW_PRIVATE_NETWORKS.
-func NewService(repo Repository, vars VariableRepository) (*Service, error) {
+func NewService(repo Repository, vars VariableRepository, groups GroupRepository) (*Service, error) {
 	box, err := secretbox.FromEnv()
 	if err != nil {
 		return nil, err
@@ -58,7 +59,7 @@ func NewService(repo Repository, vars VariableRepository) (*Service, error) {
 	}
 	allowPrivate := strings.EqualFold(strings.TrimSpace(os.Getenv(EnvAllowPrivate)), "true")
 	client := safehttp.NewClient(safehttp.Options{AllowPrivate: allowPrivate, Timeout: maxTimeout * time.Second})
-	return NewServiceWith(repo, box, client).WithVariables(vars), nil
+	return NewServiceWith(repo, box, client).WithVariables(vars).WithGroups(groups), nil
 }
 
 // NewServiceWith builds the service with explicit dependencies (tests).
@@ -66,9 +67,15 @@ func NewServiceWith(repo Repository, box *secretbox.Box, client Doer) *Service {
 	return &Service{repo: repo, box: box, client: client, cache: newResultCache(), now: time.Now}
 }
 
-// WithVariables enables project variables ({{vars.NAME}}); without them a connector using one fails.
+// WithVariables enables variables ({{vars.NAME}}); without them a connector using one fails.
 func (s *Service) WithVariables(vars VariableRepository) *Service {
 	s.vars = vars
+	return s
+}
+
+// WithGroups enables groups; without them a connector in a group fails with ErrGroupNotFound.
+func (s *Service) WithGroups(groups GroupRepository) *Service {
+	s.groups = groups
 	return s
 }
 
@@ -83,29 +90,37 @@ func (s *Service) Get(ctx context.Context, id string) (*Connector, error) {
 	return s.repo.Get(ctx, id)
 }
 
-// ListByProjects returns the connectors of the given projects.
-func (s *Service) ListByProjects(ctx context.Context, projectIDs []string) ([]*Connector, error) {
-	if len(projectIDs) == 0 {
-		return []*Connector{}, nil
-	}
-	return s.repo.ListByProjects(ctx, projectIDs)
+// ListByOwner returns the connectors of a user.
+func (s *Service) ListByOwner(ctx context.Context, ownerID string) ([]*Connector, error) {
+	return s.repo.ListByOwner(ctx, ownerID)
 }
 
-// ListAll returns every connector (admins).
-func (s *Service) ListAll(ctx context.Context) ([]*Connector, error) {
-	return s.repo.ListAll(ctx)
-}
-
-// Create validates and stores a new connector.
-func (s *Service) Create(ctx context.Context, in Input, createdBy string) (*Connector, error) {
+// prepare normalizes and validates a definition as a connector of ownerID and returns its group. In a
+// group with a base URL, a full URL under it ("https://api.example.com/v1/users" in a group based at
+// "https://api.example.com/v1") becomes the relative path ("/users").
+func (s *Service) prepare(ctx context.Context, in *Input, ownerID string) (*Group, error) {
 	in.Normalize()
-	if err := in.Validate(); err != nil {
+	g, err := s.loadGroup(ctx, &in.Definition, ownerID)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.checkVariableUse(ctx, &in.Definition); err != nil {
+	if g != nil && g.BaseURL != "" {
+		if rest, ok := strings.CutPrefix(in.URL, g.BaseURL); ok && (rest == "" || rest[0] == '/' || rest[0] == '?') {
+			in.URL = rest
+		}
+	}
+	if err := in.ValidateIn(g); err != nil {
 		return nil, err
 	}
-	c := &Connector{ID: uuid.NewString(), Definition: in.Definition, CreatedBy: createdBy}
+	return g, s.checkVariableUse(ctx, ownerID, withGroup(&in.Definition, g))
+}
+
+// Create validates and stores a new connector of ownerID.
+func (s *Service) Create(ctx context.Context, in Input, ownerID string) (*Connector, error) {
+	if _, err := s.prepare(ctx, &in, ownerID); err != nil {
+		return nil, err
+	}
+	c := &Connector{ID: uuid.NewString(), OwnerID: ownerID, Definition: in.Definition, CreatedBy: ownerID}
 	if in.Secret != nil && *in.Secret != "" && in.Auth.Type != AuthNone {
 		if err := s.setSecret(c, *in.Secret); err != nil {
 			return nil, err
@@ -114,16 +129,11 @@ func (s *Service) Create(ctx context.Context, in Input, createdBy string) (*Conn
 	return s.repo.Create(ctx, c)
 }
 
-// Update replaces a connector's definition. The project cannot change. Stored credentials are kept
-// unless replaced or cleared, but not when the URL's scheme or host changes (ErrSecretOriginChanged)
-// or the auth type becomes "none".
+// Update replaces a connector's definition; it may move to another group of its owner. Stored credentials
+// are kept unless replaced or cleared, but not when the URL's scheme or host changes
+// (ErrSecretOriginChanged) or the auth type becomes "none".
 func (s *Service) Update(ctx context.Context, existing *Connector, in Input) (*Connector, error) {
-	in.ProjectID = existing.ProjectID
-	in.Normalize()
-	if err := in.Validate(); err != nil {
-		return nil, err
-	}
-	if err := s.checkVariableUse(ctx, &in.Definition); err != nil {
+	if _, err := s.prepare(ctx, &in, existing.OwnerID); err != nil {
 		return nil, err
 	}
 	c := *existing
@@ -181,21 +191,26 @@ func (s *Service) Run(ctx context.Context, c *Connector, params map[string]any, 
 	if err != nil {
 		return nil, err
 	}
-	vars, err := s.resolveVariables(ctx, &c.Definition)
+	g, err := s.loadGroup(ctx, &c.Definition, c.OwnerID)
 	if err != nil {
 		return nil, err
 	}
-	key := cacheKey(c, values, vars)
+	d := withGroup(&c.Definition, g)
+	vars, err := s.resolveVariables(ctx, c.OwnerID, d)
+	if err != nil {
+		return nil, err
+	}
+	key := cacheKey(c, g, values, vars)
 	if c.Kind == KindQuery && c.CacheTTLSeconds > 0 {
 		if res, ok := s.cache.get(key, s.now()); ok {
 			return res, nil
 		}
 	}
-	secret, err := s.openSecret(c)
+	secret, err := s.secretFor(c, g)
 	if err != nil {
 		return nil, err
 	}
-	res, err := execute(ctx, s.client, &c.Definition, values, secret, vars, s.now())
+	res, err := execute(ctx, s.client, d, values, secret, vars, s.now())
 	if c.Kind == KindAction && !errors.Is(err, ErrInvalidParams) && !errors.Is(err, ErrSecretRequired) &&
 		!errors.Is(err, ErrVariableOrigin) {
 		s.recordRun(c, userID, values, res, err)
@@ -209,23 +224,37 @@ func (s *Service) Run(ctx context.Context, c *Connector, params map[string]any, 
 	return res, nil
 }
 
-// Test executes an unsaved definition without caching or recording it. With an existing connector and
-// no new secret, the stored secret is used, but only if the URL keeps its scheme and host.
-func (s *Service) Test(ctx context.Context, in Input, existing *Connector, params map[string]any) (*Result, error) {
-	in.Normalize()
-	if err := in.Validate(); err != nil {
+// secretFor returns the secret a stored connector sends: its group's in a group with a base URL.
+func (s *Service) secretFor(c *Connector, g *Group) (string, error) {
+	if g != nil && g.BaseURL != "" {
+		return s.groupSecret(g)
+	}
+	return s.openSecret(c)
+}
+
+// Test executes an unsaved definition of ownerID without caching or recording it. In a group with a base
+// URL the group's credentials are used. Otherwise, with an existing connector and no new secret, the
+// stored secret is used, but only if the URL keeps its scheme and host.
+func (s *Service) Test(ctx context.Context, in Input, ownerID string, existing *Connector, params map[string]any) (*Result, error) {
+	g, err := s.prepare(ctx, &in, ownerID)
+	if err != nil {
 		return nil, err
 	}
 	values, err := ResolveParams(in.Params, params)
 	if err != nil {
 		return nil, err
 	}
-	vars, err := s.resolveVariables(ctx, &in.Definition)
+	d := withGroup(&in.Definition, g)
+	vars, err := s.resolveVariables(ctx, ownerID, d)
 	if err != nil {
 		return nil, err
 	}
 	secret := ""
 	switch {
+	case g != nil && g.BaseURL != "":
+		if secret, err = s.groupSecret(g); err != nil {
+			return nil, err
+		}
 	case in.Auth.Type == AuthNone:
 	case in.Secret != nil:
 		secret = *in.Secret
@@ -237,7 +266,7 @@ func (s *Service) Test(ctx context.Context, in Input, existing *Connector, param
 			return nil, err
 		}
 	}
-	return execute(ctx, s.client, &in.Definition, values, secret, vars, s.now())
+	return execute(ctx, s.client, d, values, secret, vars, s.now())
 }
 
 // ListRuns returns the latest runs of a connector.

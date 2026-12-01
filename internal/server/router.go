@@ -218,6 +218,7 @@ func NewRouter(p RouterParams) *chi.Mux {
 		if p.ConnectorHandler != nil {
 			r.Mount("/connectors", p.ConnectorHandler.Routes())
 			r.Mount("/connector-variables", p.ConnectorHandler.VariableRoutes())
+			r.Mount("/connector-groups", p.ConnectorHandler.GroupRoutes())
 		}
 		if p.AssistantHandler != nil {
 			r.Mount("/assistant", p.AssistantHandler.Routes())
