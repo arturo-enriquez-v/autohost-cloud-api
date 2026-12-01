@@ -5,6 +5,8 @@ package app
 
 import (
 	"log"
+	"os"
+	"strings"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
 	"github.com/arturo/autohost-cloud-api/internal/core/assistant"
@@ -174,6 +176,13 @@ var InfraModule = fx.Provide(
 			return scheduler.NewAutoscalerScheduler(repo, jobSvc, grpc)
 		},
 	),
+	// The backup scheduler runs backups as their owner, through the same runner as manual backups. The
+	// agent uploads archives to the URL manual backups use (the API's VPN or LAN address, or API_PUBLIC_URL).
+	func(backupSvc *apps.BackupService, jobSvc *jobs.JobService, grpc *grpcserver.NodeAgentServer, rbac *identity.RBACService, files *filetransfer.Service) *scheduler.BackupScheduler {
+		runner := apps.NewBackupRunner(backupSvc, jobSvc, grpc)
+		apiURL := func() string { return files.MasterBaseURLOr(strings.TrimRight(os.Getenv("API_URL"), "/")) }
+		return scheduler.NewBackupScheduler(backupSvc, runner, grpc, rbac, apiURL)
+	},
 	// Wire NodeReportHandler as ReportTrigger for the ReportScheduler.
 	fx.Annotate(
 		func(h *handler.NodeReportHandler) scheduler.ReportTrigger { return h },

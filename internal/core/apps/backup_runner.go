@@ -19,6 +19,17 @@ var ErrBackupConfigMissing = errors.New("backup configuration missing")
 // error is only logged: records are shown to users.
 const errDispatchFailed = "could not dispatch the job to the node"
 
+// errNodeOffline is stored on a scheduled backup whose node was not connected when it was due. It is not
+// queued: jobs of offline nodes are not resent when they reconnect, so it would stay running forever.
+const errNodeOffline = "the node was offline at the scheduled time"
+
+// Trigger types of backup records.
+const (
+	TriggerManual    = "manual"
+	TriggerScheduled = "scheduled"
+	TriggerRestore   = "restore"
+)
+
 // BackupJobDispatcher sends a job with parameters to a connected node.
 type BackupJobDispatcher interface {
 	DispatchJobWithParams(nodeID, jobID, commandName string, commandType jobs.CommandType, params string) error
@@ -35,7 +46,8 @@ func NewBackupRunner(svc *BackupService, jobSvc *jobs.JobService, dispatcher Bac
 	return &BackupRunner{svc: svc, jobSvc: jobSvc, dispatcher: dispatcher}
 }
 
-// defaultBackupConfig is created the first time a container is backed up without a configuration.
+// defaultBackupConfig is created the first time a container is backed up by hand without a configuration.
+// Its schedule is off: a one-off backup must not start daily ones.
 func defaultBackupConfig(userID, nodeID, containerName string) *BackupConfig {
 	volsRaw, _ := json.Marshal([]string{})
 	return &BackupConfig{
@@ -43,13 +55,13 @@ func defaultBackupConfig(userID, nodeID, containerName string) *BackupConfig {
 		NodeID:             nodeID,
 		ContainerName:      containerName,
 		Volumes:            volsRaw,
-		CronExpression:     "0 3 * * *",
+		CronExpression:     DefaultBackupCron,
 		RetentionCount:     7,
 		PauseContainer:     true,
 		BackupMethod:       "volume",
 		StorageDestination: "local_and_parent",
 		PgUser:             "postgres",
-		Enabled:            true,
+		Enabled:            false,
 	}
 }
 
@@ -135,22 +147,48 @@ func (r *BackupRunner) RunManual(userID, nodeID, containerName, apiURL string) (
 		}
 	}
 
+	return r.start(cfg, userID, TriggerManual, apiURL)
+}
+
+// RunScheduled starts the scheduled backup of cfg on behalf of its owner. When the node is not connected
+// the record is stored as failed (so the missed backup shows in the activity log) and no job is created.
+func (r *BackupRunner) RunScheduled(cfg *BackupConfig, apiURL string, nodeConnected bool) (*BackupRecord, error) {
+	if !nodeConnected {
+		rec, err := r.svc.CreateRecord(r.newRecord(cfg, cfg.UserID, TriggerScheduled))
+		if err != nil {
+			return nil, fmt.Errorf("create backup record: %w", err)
+		}
+		msg := errNodeOffline
+		if err := r.svc.UpdateRecordStatus(rec.ID, "failed", "", "", "", 0, &msg); err != nil {
+			return nil, fmt.Errorf("mark backup record failed: %w", err)
+		}
+		rec.Status, rec.ErrorMessage = "failed", &msg
+		return rec, nil
+	}
+	return r.start(cfg, cfg.UserID, TriggerScheduled, apiURL)
+}
+
+func (r *BackupRunner) newRecord(cfg *BackupConfig, userID, trigger string) *BackupRecord {
 	storageDest := cfg.StorageDestination
 	if storageDest == "" || storageDest == "s3" {
 		storageDest = "local"
 	}
-
-	rec, err := r.svc.CreateRecord(&BackupRecord{
+	return &BackupRecord{
 		BackupConfigID:     cfg.ID,
-		NodeID:             nodeID,
+		NodeID:             cfg.NodeID,
 		UserID:             userID,
-		ContainerName:      containerName,
+		ContainerName:      cfg.ContainerName,
 		StorageDestination: storageDest,
 		ReplicaNodeID:      cfg.ReplicaNodeID,
 		BackupMethod:       normalizedBackupMethod(cfg.BackupMethod),
-		TriggerType:        "manual",
+		TriggerType:        trigger,
 		Status:             "running",
-	})
+	}
+}
+
+// start creates the record and job of a backup of cfg and dispatches it.
+func (r *BackupRunner) start(cfg *BackupConfig, userID, trigger, apiURL string) (*BackupRecord, error) {
+	rec, err := r.svc.CreateRecord(r.newRecord(cfg, userID, trigger))
 	if err != nil {
 		return nil, fmt.Errorf("create backup record: %w", err)
 	}
@@ -184,7 +222,7 @@ func (r *BackupRunner) Restore(userID string, rec *BackupRecord, apiURL string) 
 		S3Key:              rec.S3Key,
 		FileSizeBytes:      rec.FileSizeBytes,
 		BackupMethod:       normalizedBackupMethod(rec.BackupMethod),
-		TriggerType:        "restore",
+		TriggerType:        TriggerRestore,
 		Status:             "running",
 	})
 	if err != nil {

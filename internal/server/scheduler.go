@@ -98,3 +98,22 @@ func StartAutoscalerScheduler(lc fx.Lifecycle, sched *scheduler.AutoscalerSchedu
 		},
 	})
 }
+
+func StartBackupScheduler(lc fx.Lifecycle, sched *scheduler.BackupScheduler) {
+	var cancel context.CancelFunc
+
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			var schedCtx context.Context
+			schedCtx, cancel = context.WithCancel(context.Background())
+			go sched.Start(schedCtx)
+			return nil
+		},
+		OnStop: func(ctx context.Context) error {
+			if cancel != nil {
+				cancel()
+			}
+			return nil
+		},
+	})
+}

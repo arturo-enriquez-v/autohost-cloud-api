@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 
@@ -91,8 +92,8 @@ func (r *BackupRepository) UpsertConfig(cfg *apps.BackupConfig) (*apps.BackupCon
 		dest = "local_and_parent"
 	}
 	err := r.db.QueryRowContext(context.Background(), `
-		INSERT INTO backup_configs (user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		INSERT INTO backup_configs (user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled, next_run_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		ON CONFLICT (node_id, container_name) DO UPDATE
 			SET volumes               = EXCLUDED.volumes,
 				cron_expression       = EXCLUDED.cron_expression,
@@ -104,10 +105,11 @@ func (r *BackupRepository) UpsertConfig(cfg *apps.BackupConfig) (*apps.BackupCon
 				pg_user               = EXCLUDED.pg_user,
 				storage_credential_id = EXCLUDED.storage_credential_id,
 				enabled               = EXCLUDED.enabled,
+				next_run_at           = EXCLUDED.next_run_at,
 				updated_at            = NOW()
-		RETURNING id, user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled, created_at, updated_at`,
-		cfg.UserID, cfg.NodeID, cfg.ProjectID, cfg.ContainerName, cfg.Volumes, cfg.CronExpression, cfg.RetentionCount, cfg.PauseContainer, cfg.BackupMethod, dest, cfg.ReplicaNodeID, cfg.PgUser, cfg.StorageCredentialID, cfg.Enabled,
-	).Scan(&res.ID, &res.UserID, &res.NodeID, &res.ProjectID, &res.ContainerName, &res.Volumes, &res.CronExpression, &res.RetentionCount, &res.PauseContainer, &res.BackupMethod, &res.StorageDestination, &res.ReplicaNodeID, &res.PgUser, &res.StorageCredentialID, &res.Enabled, &res.CreatedAt, &res.UpdatedAt)
+		RETURNING id, user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled, next_run_at, last_run_at, created_at, updated_at`,
+		cfg.UserID, cfg.NodeID, cfg.ProjectID, cfg.ContainerName, cfg.Volumes, cfg.CronExpression, cfg.RetentionCount, cfg.PauseContainer, cfg.BackupMethod, dest, cfg.ReplicaNodeID, cfg.PgUser, cfg.StorageCredentialID, cfg.Enabled, cfg.NextRunAt,
+	).Scan(&res.ID, &res.UserID, &res.NodeID, &res.ProjectID, &res.ContainerName, &res.Volumes, &res.CronExpression, &res.RetentionCount, &res.PauseContainer, &res.BackupMethod, &res.StorageDestination, &res.ReplicaNodeID, &res.PgUser, &res.StorageCredentialID, &res.Enabled, &res.NextRunAt, &res.LastRunAt, &res.CreatedAt, &res.UpdatedAt)
 
 	if err != nil {
 		return nil, err
@@ -118,7 +120,7 @@ func (r *BackupRepository) UpsertConfig(cfg *apps.BackupConfig) (*apps.BackupCon
 func (r *BackupRepository) GetConfigByContainer(nodeID, containerName string) (*apps.BackupConfig, error) {
 	var cfg apps.BackupConfig
 	err := r.db.GetContext(context.Background(), &cfg, `
-		SELECT id, user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled, created_at, updated_at
+		SELECT id, user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled, next_run_at, last_run_at, created_at, updated_at
 		FROM backup_configs
 		WHERE node_id = $1 AND container_name = $2`, nodeID, containerName)
 	if err != nil {
@@ -133,7 +135,7 @@ func (r *BackupRepository) GetConfigByContainer(nodeID, containerName string) (*
 func (r *BackupRepository) GetConfigByID(id string) (*apps.BackupConfig, error) {
 	var cfg apps.BackupConfig
 	err := r.db.GetContext(context.Background(), &cfg, `
-		SELECT id, user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled, created_at, updated_at
+		SELECT id, user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled, next_run_at, last_run_at, created_at, updated_at
 		FROM backup_configs
 		WHERE id = $1`, id)
 	if err != nil {
@@ -143,6 +145,47 @@ func (r *BackupRepository) GetConfigByID(id string) (*apps.BackupConfig, error) 
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+// ListDueConfigs returns the enabled configurations whose next run is unset or due.
+func (r *BackupRepository) ListDueConfigs(now time.Time) ([]*apps.BackupConfig, error) {
+	var out []*apps.BackupConfig
+	err := r.db.SelectContext(context.Background(), &out, `
+		SELECT id, user_id, node_id, project_id, container_name, volumes, cron_expression, retention_count, pause_container, backup_method, storage_destination, replica_node_id, pg_user, storage_credential_id, enabled, next_run_at, last_run_at, created_at, updated_at
+		FROM backup_configs
+		WHERE enabled AND (next_run_at IS NULL OR next_run_at <= $1)
+		ORDER BY next_run_at NULLS FIRST
+		LIMIT 500`, now)
+	return out, err
+}
+
+// ClaimConfigRun is a compare-and-set on next_run_at, so only one API instance runs each scheduled backup.
+func (r *BackupRepository) ClaimConfigRun(id string, prev *time.Time, next time.Time, ranAt *time.Time) (bool, error) {
+	res, err := r.db.ExecContext(context.Background(), `
+		UPDATE backup_configs
+		SET next_run_at = $3, last_run_at = COALESCE($4, last_run_at)
+		WHERE id = $1 AND enabled AND next_run_at IS NOT DISTINCT FROM $2`, id, prev, next, ranAt)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (r *BackupRepository) DisableConfig(id string) error {
+	_, err := r.db.ExecContext(context.Background(), `
+		UPDATE backup_configs SET enabled = FALSE, next_run_at = NULL, updated_at = NOW() WHERE id = $1`, id)
+	return err
+}
+
+func (r *BackupRepository) HasRunningRecord(configID string, since time.Time) (bool, error) {
+	var exists bool
+	err := r.db.GetContext(context.Background(), &exists, `
+		SELECT EXISTS (
+			SELECT 1 FROM backup_records
+			WHERE backup_config_id = $1 AND status = 'running' AND trigger_type <> 'restore' AND started_at > $2
+		)`, configID, since)
+	return exists, err
 }
 
 // ─── Backup Records ──────────────────────────────────────────────────────────

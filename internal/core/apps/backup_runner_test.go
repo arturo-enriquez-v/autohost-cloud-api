@@ -164,8 +164,13 @@ func TestRunManual_CreatesDefaultConfigAndKeepsJobPendingWhenOffline(t *testing.
 	if err != nil {
 		t.Fatalf("RunManual: %v", err)
 	}
-	if cfg := repo.configs["node-1/db"]; cfg == nil || cfg.StorageDestination != "local_and_parent" {
+	cfg := repo.configs["node-1/db"]
+	if cfg == nil || cfg.StorageDestination != "local_and_parent" {
 		t.Fatalf("default config not created: %+v", cfg)
+	}
+	// A one-off backup must not start daily scheduled ones.
+	if cfg.Enabled || cfg.NextRunAt != nil {
+		t.Errorf("default config is scheduled: enabled=%v next_run_at=%v", cfg.Enabled, cfg.NextRunAt)
 	}
 	if rec.Status != "running" || rec.TriggerType != "manual" || rec.JobID == nil || *rec.JobID != "job-1" {
 		t.Errorf("record = %+v", rec)
@@ -203,4 +208,41 @@ func TestRestore_MissingConfig(t *testing.T) {
 	if !errors.Is(err, ErrBackupConfigMissing) {
 		t.Fatalf("err = %v, want ErrBackupConfigMissing", err)
 	}
+}
+
+func TestRunScheduled(t *testing.T) {
+	cfg := &BackupConfig{ID: "cfg-db", UserID: "owner", NodeID: "node-1", ContainerName: "db", StorageDestination: "local", RetentionCount: 3}
+
+	t.Run("connected node gets a job", func(t *testing.T) {
+		repo := newRunnerRepo()
+		jr := &runnerJobs{}
+		runner := NewBackupRunner(NewBackupService(repo), jobs.NewJobService(jr), &offlineDispatcher{})
+		rec, err := runner.RunScheduled(cfg, "http://api", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.TriggerType != TriggerScheduled || rec.UserID != "owner" || rec.JobID == nil || jr.command != "docker.volume.backup" {
+			t.Errorf("record = %+v, command %q", rec, jr.command)
+		}
+		if jr.params["retention_count"] != float64(3) {
+			t.Errorf("retention not sent: %v", jr.params)
+		}
+	})
+
+	t.Run("offline node is recorded as failed without a job", func(t *testing.T) {
+		repo := newRunnerRepo()
+		jr := &runnerJobs{}
+		disp := &offlineDispatcher{}
+		runner := NewBackupRunner(NewBackupService(repo), jobs.NewJobService(jr), disp)
+		rec, err := runner.RunScheduled(cfg, "http://api", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repo.statuses[rec.ID] != "failed" || repo.errMsgs[rec.ID] != errNodeOffline || rec.Status != "failed" {
+			t.Errorf("status %q msg %q rec %+v", repo.statuses[rec.ID], repo.errMsgs[rec.ID], rec)
+		}
+		if jr.command != "" || disp.calls != 0 {
+			t.Errorf("a job was created for an offline node")
+		}
+	})
 }

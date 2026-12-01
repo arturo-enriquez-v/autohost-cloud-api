@@ -6,6 +6,7 @@ package apps
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -45,8 +46,11 @@ type BackupConfig struct {
 	PgUser              string          `db:"pg_user"               json:"pg_user"`
 	StorageCredentialID *string         `db:"storage_credential_id" json:"storage_credential_id,omitempty"`
 	Enabled             bool            `db:"enabled"               json:"enabled"`
-	CreatedAt           time.Time       `db:"created_at"            json:"created_at"`
-	UpdatedAt           time.Time       `db:"updated_at"            json:"updated_at"`
+	// NextRunAt is when the scheduler runs it next (nil while disabled); LastRunAt when it last did.
+	NextRunAt *time.Time `db:"next_run_at"           json:"next_run_at,omitempty"`
+	LastRunAt *time.Time `db:"last_run_at"           json:"last_run_at,omitempty"`
+	CreatedAt time.Time  `db:"created_at"            json:"created_at"`
+	UpdatedAt time.Time  `db:"updated_at"            json:"updated_at"`
 }
 
 type BackupRecord struct {
@@ -83,6 +87,16 @@ type BackupRepository interface {
 	UpsertConfig(cfg *BackupConfig) (*BackupConfig, error)
 	GetConfigByContainer(nodeID, containerName string) (*BackupConfig, error)
 	GetConfigByID(id string) (*BackupConfig, error)
+	// ListDueConfigs returns the enabled configurations whose next_run_at is unset or not after now.
+	ListDueConfigs(now time.Time) ([]*BackupConfig, error)
+	// ClaimConfigRun moves next_run_at from prev to next (and sets last_run_at when ranAt is not nil) only if
+	// the configuration is still enabled and next_run_at is still prev. It reports whether it did: with
+	// several API instances, only one of them runs each scheduled backup.
+	ClaimConfigRun(id string, prev *time.Time, next time.Time, ranAt *time.Time) (bool, error)
+	// DisableConfig turns off the schedule of a configuration.
+	DisableConfig(id string) error
+	// HasRunningRecord reports whether the configuration has a backup still running that started after since.
+	HasRunningRecord(configID string, since time.Time) (bool, error)
 
 	// Backup Records
 	CreateRecord(rec *BackupRecord) (*BackupRecord, error)
@@ -128,8 +142,37 @@ func (s *BackupService) GetCredentialByID(id, userID string) (*StorageCredential
 	return s.repo.GetCredentialByID(id, userID)
 }
 
+// UpsertConfig validates the schedule and stores the configuration. An enabled one gets its next run time;
+// a disabled one has none.
 func (s *BackupService) UpsertConfig(cfg *BackupConfig) (*BackupConfig, error) {
+	if strings.TrimSpace(cfg.CronExpression) == "" {
+		cfg.CronExpression = DefaultBackupCron
+	}
+	next, err := NextBackupRun(cfg.CronExpression, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	cfg.NextRunAt = nil
+	if cfg.Enabled {
+		cfg.NextRunAt = &next
+	}
 	return s.repo.UpsertConfig(cfg)
+}
+
+func (s *BackupService) ListDueConfigs(now time.Time) ([]*BackupConfig, error) {
+	return s.repo.ListDueConfigs(now)
+}
+
+func (s *BackupService) ClaimConfigRun(id string, prev *time.Time, next time.Time, ranAt *time.Time) (bool, error) {
+	return s.repo.ClaimConfigRun(id, prev, next, ranAt)
+}
+
+func (s *BackupService) DisableConfig(id string) error {
+	return s.repo.DisableConfig(id)
+}
+
+func (s *BackupService) HasRunningRecord(configID string, since time.Time) (bool, error) {
+	return s.repo.HasRunningRecord(configID, since)
 }
 
 func (s *BackupService) GetConfigByContainer(nodeID, containerName string) (*BackupConfig, error) {

@@ -41,6 +41,7 @@ func main() {
 				server.StartReportScheduler,
 				server.StartCleanupScheduler,
 				server.StartAutoscalerScheduler,
+				server.StartBackupScheduler,
 			)
 		}
 
@@ -55,6 +56,7 @@ func main() {
 			server.StartReportScheduler,
 			server.StartCleanupScheduler,
 			server.StartAutoscalerScheduler,
+			server.StartBackupScheduler,
 		)
 
 	default: // "all"
@@ -66,6 +68,7 @@ func main() {
 			server.StartReportScheduler,
 			server.StartCleanupScheduler,
 			server.StartAutoscalerScheduler,
+			server.StartBackupScheduler,
 		)
 	}
 

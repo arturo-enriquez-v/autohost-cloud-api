@@ -187,9 +187,9 @@ func (h *BackupHandler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	volsRaw, _ := json.Marshal(req.Volumes)
-	cronExpr := req.CronExpression
+	cronExpr := strings.TrimSpace(req.CronExpression)
 	if cronExpr == "" {
-		cronExpr = "0 3 * * *"
+		cronExpr = apps.DefaultBackupCron
 	}
 	retention := req.RetentionCount
 	if retention <= 0 {
@@ -250,6 +250,10 @@ func (h *BackupHandler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 		PgUser:             pgUser,
 		Enabled:            req.Enabled,
 	})
+	if errors.Is(err, apps.ErrInvalidBackupSchedule) {
+		writeJSONError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		log.Printf("[ERROR] upsert backup config: %v", err)
 		writeJSONError(w, "failed to save backup config", http.StatusInternalServerError)

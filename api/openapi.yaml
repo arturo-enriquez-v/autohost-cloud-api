@@ -130,8 +130,11 @@ tags:
       record. Archives can be kept on the node, copied to the parent (the API's host) and/or replicated to
       another node.
 
-      **Scheduled backups are not implemented yet**: `cron_expression` and `enabled` are stored, but backups
-      only run through `POST /v1/backups/run/{nodeId}/{containerName}`.
+      An `enabled` configuration is backed up on its `cron_expression` (UTC), on behalf of the user who saved
+      it: the run is skipped while the previous backup is still running, recorded as failed if the node is
+      offline, and the schedule is turned off if that user loses `backups:create` on the node. Missed runs
+      (API down) are not caught up. Backups can also be started by hand with
+      `POST /v1/backups/run/{nodeId}/{containerName}`.
   - name: Virtual machines
     description: |
       KVM virtual machines on hypervisor nodes. A new VM boots with cloud-init and enrolls itself as an
@@ -2881,7 +2884,9 @@ paths:
       summary: Create or update a container's backup configuration
       description: |
         Requires `backups:manage`, and `files:write` on the replica node when one is set. Unknown
-        `backup_method` and `storage_destination` values fall back to `volume` and `local`.
+        `backup_method` and `storage_destination` values fall back to `volume` and `local`. Saving an
+        `enabled` configuration sets `next_run_at` from `cron_expression`; scheduled backups run on behalf
+        of the user who saved it.
       requestBody:
         required: true
         content:
@@ -2896,13 +2901,18 @@ paths:
               schema:
                 $ref: "#/components/schemas/BackupConfig"
         "400":
-          description: Invalid container name, volume, PostgreSQL user or replica settings.
+          description: Invalid container name, volume, PostgreSQL user, replica settings or `cron_expression`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-              example:
-                error: replica_node_id is required for remote_node or local_and_replica storage
+              examples:
+                replica:
+                  value:
+                    error: replica_node_id is required for remote_node or local_and_replica storage
+                schedule:
+                  value:
+                    error: "invalid backup schedule: backups cannot run more than once an hour"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2998,7 +3008,7 @@ paths:
       description: |
         Requires `backups:create`. Creates a `running` record and dispatches the backup job to the node. If
         the container has no configuration yet, one is created with defaults (volume backup, copied to the
-        parent). Follow progress through the record or its `job_id`.
+        parent) and its schedule disabled. Follow progress through the record or its `job_id`.
       responses:
         "200":
           description: The new backup record.
@@ -8881,7 +8891,10 @@ components:
         cron_expression:
           type: string
           default: 0 3 * * *
-          description: Stored for scheduled backups, which are not implemented yet.
+          description: |
+            When to back up, as a standard 5-field cron expression in UTC (`minute hour day-of-month month
+            day-of-week`, e.g. `0 3 * * 1` for Mondays at 03:00). At most once an hour; `@every` and time
+            zones are not accepted.
         retention_count:
           type: integer
           default: 7
@@ -8903,7 +8916,7 @@ components:
           description: PostgreSQL user for `pg_dump`.
         enabled:
           type: boolean
-          description: Stored for scheduled backups, which are not implemented yet.
+          description: Run backups on `cron_expression`.
 
     BackupConfig:
       type: object
@@ -8947,6 +8960,14 @@ components:
           format: uuid
         enabled:
           type: boolean
+        next_run_at:
+          type: string
+          format: date-time
+          description: When the next scheduled backup runs; absent while disabled.
+        last_run_at:
+          type: string
+          format: date-time
+          description: When a scheduled backup last started.
         created_at:
           type: string
           format: date-time
@@ -8998,8 +9019,8 @@ components:
           $ref: "#/components/schemas/BackupMethod"
         trigger_type:
           type: string
-          description: '`manual` for backups, `restore` for restores.'
-          examples: [manual]
+          description: '`manual` or `scheduled` for backups, `restore` for restores.'
+          examples: [manual, scheduled]
         status:
           type: string
           enum: [running, completed, failed, deleted]
