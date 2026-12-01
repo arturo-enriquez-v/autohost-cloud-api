@@ -188,6 +188,23 @@ func (r *BackupRepository) HasRunningRecord(configID string, since time.Time) (b
 	return exists, err
 }
 
+// FailStaleRecords marks old running records as failed and returns them with their user's email.
+func (r *BackupRepository) FailStaleRecords(startedBefore time.Time, errMsg string) ([]*apps.BackupRecord, error) {
+	var out []*apps.BackupRecord
+	err := r.db.SelectContext(context.Background(), &out, `
+		WITH upd AS (
+			UPDATE backup_records
+			SET status = 'failed', error_message = $2, completed_at = NOW()
+			WHERE status = 'running' AND started_at < $1
+			RETURNING *
+		)
+		SELECT upd.id, upd.backup_config_id, upd.node_id, upd.user_id, upd.job_id, upd.container_name, upd.storage_destination, upd.local_path, upd.parent_path, upd.replica_node_id, upd.replica_path, upd.s3_key, upd.file_size_bytes, upd.backup_method, upd.trigger_type, upd.status, upd.error_message, upd.started_at, upd.completed_at,
+		       u.email AS user_email
+		FROM upd
+		LEFT JOIN users u ON upd.user_id = u.id`, startedBefore, errMsg)
+	return out, err
+}
+
 // ─── Backup Records ──────────────────────────────────────────────────────────
 
 func (r *BackupRepository) CreateRecord(rec *apps.BackupRecord) (*apps.BackupRecord, error) {

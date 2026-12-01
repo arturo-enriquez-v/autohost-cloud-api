@@ -20,6 +20,8 @@ const (
 	AlertEventTypeCPU     AlertEventType = "cpu"
 	AlertEventTypeRAM     AlertEventType = "ram"
 	AlertEventTypeDisk    AlertEventType = "disk"
+	// AlertEventTypeBackup: a scheduled backup of a container on the node failed.
+	AlertEventTypeBackup AlertEventType = "backup"
 )
 
 // AlertEvent is a persisted record of a fired alert notification.

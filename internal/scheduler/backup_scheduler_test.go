@@ -17,6 +17,7 @@ type fakeBackupStore struct {
 	lastRun  map[string]time.Time
 	disabled map[string]bool
 	running  map[string]bool
+	staleAge time.Duration
 }
 
 func newFakeBackupStore(cfgs ...*apps.BackupConfig) *fakeBackupStore {
@@ -42,6 +43,10 @@ func (s *fakeBackupStore) ClaimConfigRun(id string, prev *time.Time, next time.T
 func (s *fakeBackupStore) DisableConfig(id string) error { s.disabled[id] = true; return nil }
 func (s *fakeBackupStore) HasRunningRecord(id string, _ time.Time) (bool, error) {
 	return s.running[id], nil
+}
+func (s *fakeBackupStore) FailStaleRecords(_ time.Time, maxAge time.Duration) (int, error) {
+	s.staleAge = maxAge
+	return 0, nil
 }
 
 type fakeStarter struct {
@@ -84,6 +89,9 @@ func TestBackupSchedulerRunsDueBackupsOnce(t *testing.T) {
 	s := newTestBackupScheduler(store, starter, fakeNodes{"node-db": true}, fakePerms{"owner": true})
 
 	s.RunDue(context.Background())
+	if store.staleAge != runningBackupWindow {
+		t.Errorf("stale backups not failed on the tick (max age %v)", store.staleAge)
+	}
 	if len(starter.runs) != 1 || !starter.connected[0] {
 		t.Fatalf("runs = %v connected = %v", starter.runs, starter.connected)
 	}

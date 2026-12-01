@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
 )
@@ -65,6 +66,60 @@ func (r *runnerRepo) UpdateRecordStatus(id, status, _, _, _ string, _ int64, err
 func (r *runnerRepo) UpdateRecordJobID(id, jobID string) error {
 	r.jobIDs[id] = jobID
 	return nil
+}
+func (r *runnerRepo) GetRecordByJobID(jobID string) (*BackupRecord, error) {
+	for _, rec := range r.records {
+		if rec.JobID != nil && *rec.JobID == jobID {
+			cp := *rec
+			return &cp, nil
+		}
+	}
+	return nil, ErrBackupNotFound
+}
+func (r *runnerRepo) UpdateRecordByJobID(jobID, status, _, _, _ string, _ int64, errMsg *string) error {
+	for _, rec := range r.records {
+		if rec.JobID != nil && *rec.JobID == jobID {
+			rec.Status, rec.ErrorMessage = status, errMsg
+		}
+	}
+	return nil
+}
+func (r *runnerRepo) FailStaleRecords(before time.Time, msg string) ([]*BackupRecord, error) {
+	var out []*BackupRecord
+	for _, rec := range r.records {
+		if rec.Status == "running" && rec.StartedAt.Before(before) {
+			rec.Status, rec.ErrorMessage = "failed", &msg
+			cp := *rec
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+// chanNotifier collects failure notifications (they are sent from a goroutine).
+type chanNotifier chan *BackupRecord
+
+func (c chanNotifier) BackupFailed(rec *BackupRecord) { c <- rec }
+
+// notified waits briefly for the notifications sent so far.
+func (c chanNotifier) notified(t *testing.T, want int) []*BackupRecord {
+	t.Helper()
+	var got []*BackupRecord
+	deadline := time.After(time.Second)
+	for len(got) < want {
+		select {
+		case rec := <-c:
+			got = append(got, rec)
+		case <-deadline:
+			t.Fatalf("got %d notifications, want %d", len(got), want)
+		}
+	}
+	select {
+	case rec := <-c:
+		t.Fatalf("unexpected extra notification: %+v", rec)
+	case <-time.After(50 * time.Millisecond):
+	}
+	return got
 }
 
 // runnerJobs creates jobs, or fails with a database-like error.
@@ -243,6 +298,94 @@ func TestRunScheduled(t *testing.T) {
 		}
 		if jr.command != "" || disp.calls != 0 {
 			t.Errorf("a job was created for an offline node")
+		}
+	})
+}
+
+func TestScheduledBackupFailuresAreNotifiedOnce(t *testing.T) {
+	cfg := &BackupConfig{ID: "cfg-db", UserID: "owner", NodeID: "node-1", ContainerName: "db"}
+	ptr := func(s string) *string { return &s }
+
+	t.Run("offline node", func(t *testing.T) {
+		svc := NewBackupService(newRunnerRepo())
+		n := make(chanNotifier, 4)
+		svc.SetFailureNotifier(n)
+		runner := NewBackupRunner(svc, jobs.NewJobService(&runnerJobs{}), nil)
+		if _, err := runner.RunScheduled(cfg, "http://api", false); err != nil {
+			t.Fatal(err)
+		}
+		if got := n.notified(t, 1); *got[0].ErrorMessage != errNodeOffline || got[0].TriggerType != TriggerScheduled {
+			t.Errorf("notified %+v", got[0])
+		}
+	})
+
+	t.Run("job could not be dispatched", func(t *testing.T) {
+		svc := NewBackupService(newRunnerRepo())
+		n := make(chanNotifier, 4)
+		svc.SetFailureNotifier(n)
+		runner := NewBackupRunner(svc, jobs.NewJobService(&runnerJobs{fail: true}), nil)
+		if _, err := runner.RunScheduled(cfg, "http://api", true); err == nil {
+			t.Fatal("expected an error")
+		}
+		if got := n.notified(t, 1); *got[0].ErrorMessage != errDispatchFailed {
+			t.Errorf("notified %+v", got[0])
+		}
+	})
+
+	t.Run("agent reports a failure, then reports again", func(t *testing.T) {
+		repo := newRunnerRepo()
+		svc := NewBackupService(repo)
+		n := make(chanNotifier, 4)
+		svc.SetFailureNotifier(n)
+		runner := NewBackupRunner(svc, jobs.NewJobService(&runnerJobs{}), nil)
+		rec, err := runner.RunScheduled(cfg, "http://api", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo.records[0].JobID = rec.JobID
+		_ = svc.UpdateRecordByJobID(*rec.JobID, "failed", "", "", "", 0, ptr("pg_dump failed"))
+		_ = svc.UpdateRecordByJobID(*rec.JobID, "failed", "", "", "", 0, ptr("pg_dump failed"))
+		if got := n.notified(t, 1); *got[0].ErrorMessage != "pg_dump failed" || got[0].Status != "failed" {
+			t.Errorf("notified %+v", got[0])
+		}
+	})
+
+	t.Run("manual backups and successes are not notified", func(t *testing.T) {
+		repo := newRunnerRepo()
+		svc := NewBackupService(repo)
+		n := make(chanNotifier, 4)
+		svc.SetFailureNotifier(n)
+		runner := NewBackupRunner(svc, jobs.NewJobService(&runnerJobs{}), nil)
+		manual, _ := runner.RunManual("owner", "node-1", "db", "http://api")
+		repo.records[0].JobID = manual.JobID
+		_ = svc.UpdateRecordByJobID(*manual.JobID, "failed", "", "", "", 0, ptr("boom"))
+		sched, _ := runner.RunScheduled(cfg, "http://api", true)
+		repo.records[1].JobID = sched.JobID
+		repo.records[1].ID = "rec-scheduled-ok"
+		_ = svc.UpdateRecordByJobID(*sched.JobID, "completed", "", "/x", "", 10, nil)
+		n.notified(t, 0)
+	})
+
+	t.Run("stale running records", func(t *testing.T) {
+		repo := newRunnerRepo()
+		old := time.Now().Add(-7 * time.Hour)
+		repo.records = []*BackupRecord{
+			{ID: "a", TriggerType: TriggerScheduled, Status: "running", StartedAt: old},
+			{ID: "b", TriggerType: TriggerManual, Status: "running", StartedAt: old},
+			{ID: "c", TriggerType: TriggerScheduled, Status: "running", StartedAt: time.Now()},
+		}
+		svc := NewBackupService(repo)
+		n := make(chanNotifier, 4)
+		svc.SetFailureNotifier(n)
+		count, err := svc.FailStaleRecords(time.Now(), 6*time.Hour)
+		if err != nil || count != 2 {
+			t.Fatalf("failed %d, %v", count, err)
+		}
+		if got := n.notified(t, 1); got[0].ID != "a" || *got[0].ErrorMessage != errStaleBackup {
+			t.Errorf("notified %+v", got[0])
+		}
+		if repo.records[2].Status != "running" {
+			t.Error("a recent running backup was failed")
 		}
 	})
 }

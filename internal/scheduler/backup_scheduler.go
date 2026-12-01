@@ -13,8 +13,8 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 )
 
-// runningBackupWindow is how long a running backup blocks the next scheduled one of the same container.
-// A backup still "running" after that is assumed lost (the agent never reported) and no longer blocks.
+// runningBackupWindow is how long a backup may stay running. After that it is assumed lost (the agent
+// never reported): it is marked as failed and no longer blocks the next scheduled one.
 const runningBackupWindow = 6 * time.Hour
 
 // BackupStore is the part of apps.BackupService the scheduler uses.
@@ -23,6 +23,7 @@ type BackupStore interface {
 	ClaimConfigRun(id string, prev *time.Time, next time.Time, ranAt *time.Time) (bool, error)
 	DisableConfig(id string) error
 	HasRunningRecord(configID string, since time.Time) (bool, error)
+	FailStaleRecords(now time.Time, maxAge time.Duration) (int, error)
 }
 
 // BackupStarter starts a scheduled backup (apps.BackupRunner).
@@ -68,9 +69,14 @@ func (s *BackupScheduler) Start(ctx context.Context) {
 	}
 }
 
-// RunDue starts every backup that is due now.
+// RunDue fails the backups that have been running for too long and starts every backup that is due now.
 func (s *BackupScheduler) RunDue(ctx context.Context) {
 	now := s.now().UTC()
+	if n, err := s.store.FailStaleRecords(now, runningBackupWindow); err != nil {
+		log.Printf("[ERROR] backup-scheduler: fail stale backups: %v", err)
+	} else if n > 0 {
+		log.Printf("[backup-scheduler] marked %d backup(s) running for over %s as failed", n, runningBackupWindow)
+	}
 	due, err := s.store.ListDueConfigs(now)
 	if err != nil {
 		log.Printf("[ERROR] backup-scheduler: list due configs: %v", err)

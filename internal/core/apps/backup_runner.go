@@ -163,6 +163,7 @@ func (r *BackupRunner) RunScheduled(cfg *BackupConfig, apiURL string, nodeConnec
 			return nil, fmt.Errorf("mark backup record failed: %w", err)
 		}
 		rec.Status, rec.ErrorMessage = "failed", &msg
+		r.svc.notifyFailed(rec)
 		return rec, nil
 	}
 	return r.start(cfg, cfg.UserID, TriggerScheduled, apiURL)
@@ -244,6 +245,9 @@ func (r *BackupRunner) dispatch(rec *BackupRecord, command string, params map[st
 	if err != nil {
 		msg := errDispatchFailed
 		_ = r.svc.UpdateRecordStatus(rec.ID, "failed", "", "", "", 0, &msg)
+		failed := *rec
+		failed.Status, failed.ErrorMessage = "failed", &msg
+		r.svc.notifyFailed(&failed)
 		return "", fmt.Errorf("dispatch %s job: %w", command, err)
 	}
 	_ = r.svc.UpdateRecordJobID(rec.ID, j.ID)

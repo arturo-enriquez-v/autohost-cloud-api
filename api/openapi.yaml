@@ -133,7 +133,9 @@ tags:
       An `enabled` configuration is backed up on its `cron_expression` (UTC), on behalf of the user who saved
       it: the run is skipped while the previous backup is still running, recorded as failed if the node is
       offline, and the schedule is turned off if that user loses `backups:create` on the node. Missed runs
-      (API down) are not caught up. Backups can also be started by hand with
+      (API down) are not caught up. A backup or restore still `running` after 6 hours is marked `failed`.
+      When a scheduled backup fails, its owner gets a `backup` alert event, a message on the node's
+      Telegram alert chat (if set) and an email. Backups can also be started by hand with
       `POST /v1/backups/run/{nodeId}/{containerName}`.
   - name: Virtual machines
     description: |
@@ -10151,10 +10153,11 @@ components:
           format: uuid
         alert_type:
           type: string
-          enum: [offline, cpu, ram, disk]
+          enum: [offline, cpu, ram, disk, backup]
+          description: "`backup`: a scheduled backup of a container on the node failed."
         message:
           type: string
-          description: The notification text (HTML, as sent to Telegram).
+          description: The notification text. Node alerts carry HTML (as sent to Telegram); `backup` alerts are plain text.
         created_at:
           type: string
           format: date-time

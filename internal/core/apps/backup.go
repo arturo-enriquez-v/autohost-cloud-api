@@ -97,6 +97,9 @@ type BackupRepository interface {
 	DisableConfig(id string) error
 	// HasRunningRecord reports whether the configuration has a backup still running that started after since.
 	HasRunningRecord(configID string, since time.Time) (bool, error)
+	// FailStaleRecords marks as failed, with errMsg, the records still running that started before
+	// startedBefore, and returns them.
+	FailStaleRecords(startedBefore time.Time, errMsg string) ([]*BackupRecord, error)
 
 	// Backup Records
 	CreateRecord(rec *BackupRecord) (*BackupRecord, error)
@@ -113,9 +116,19 @@ type BackupRepository interface {
 	GetRecordByJobID(jobID string) (*BackupRecord, error)
 }
 
+// BackupFailureNotifier is told when a scheduled backup fails (implemented by internal/alerting). Manual
+// backups are not reported: whoever started one sees the result.
+type BackupFailureNotifier interface {
+	BackupFailed(rec *BackupRecord)
+}
+
+// errStaleBackup is stored on a record the agent never reported a result for.
+const errStaleBackup = "the node did not report the result of the backup"
+
 type BackupService struct {
 	repo           BackupRepository
 	onJobCompleted func(jobID string)
+	notifier       BackupFailureNotifier
 }
 
 func NewBackupService(repo BackupRepository) *BackupService {
@@ -124,6 +137,32 @@ func NewBackupService(repo BackupRepository) *BackupService {
 
 func (s *BackupService) SetOnJobCompleted(fn func(jobID string)) {
 	s.onJobCompleted = fn
+}
+
+// SetFailureNotifier sets who is told about failed scheduled backups.
+func (s *BackupService) SetFailureNotifier(n BackupFailureNotifier) {
+	s.notifier = n
+}
+
+// notifyFailed reports a failed scheduled backup, in the background (it may send emails and messages).
+func (s *BackupService) notifyFailed(rec *BackupRecord) {
+	if s.notifier == nil || rec == nil || rec.TriggerType != TriggerScheduled {
+		return
+	}
+	go s.notifier.BackupFailed(rec)
+}
+
+// FailStaleRecords marks as failed the backups and restores still running after maxAge (the agent never
+// reported) and reports the scheduled ones. It returns how many it marked.
+func (s *BackupService) FailStaleRecords(now time.Time, maxAge time.Duration) (int, error) {
+	recs, err := s.repo.FailStaleRecords(now.Add(-maxAge), errStaleBackup)
+	if err != nil {
+		return 0, err
+	}
+	for _, rec := range recs {
+		s.notifyFailed(rec)
+	}
+	return len(recs), nil
 }
 
 func (s *BackupService) CreateCredential(cred *StorageCredential) (*StorageCredential, error) {
@@ -192,9 +231,20 @@ func (s *BackupService) UpdateRecordStatus(id string, status string, s3Key, loca
 }
 
 func (s *BackupService) UpdateRecordByJobID(jobID string, status string, s3Key, localPath, parentPath string, fileSize int64, errMsg *string) error {
+	// A failure is reported once, when the record goes from running to failed (not again if the agent
+	// reports after the record was already marked as stale).
+	var before *BackupRecord
+	if status == "failed" && s.notifier != nil {
+		before, _ = s.repo.GetRecordByJobID(jobID)
+	}
 	err := s.repo.UpdateRecordByJobID(jobID, status, s3Key, localPath, parentPath, fileSize, errMsg)
 	if err == nil && status == "completed" && s.onJobCompleted != nil {
 		go s.onJobCompleted(jobID)
+	}
+	if err == nil && before != nil && before.Status == "running" {
+		rec := *before
+		rec.Status, rec.ErrorMessage = "failed", errMsg
+		s.notifyFailed(&rec)
 	}
 	return err
 }

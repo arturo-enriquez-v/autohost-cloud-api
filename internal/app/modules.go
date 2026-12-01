@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/arturo/autohost-cloud-api/internal/alerting"
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
 	"github.com/arturo/autohost-cloud-api/internal/core/assistant"
 	"github.com/arturo/autohost-cloud-api/internal/core/connectors"
@@ -92,7 +93,12 @@ var ServiceModule = fx.Provide(
 	network.NewNetworkStatService,
 	network.NewVPNService,
 	identity.NewNotificationService,
-	apps.NewBackupService,
+	// Failed scheduled backups are reported (alert event, Telegram, email) wherever their result arrives.
+	func(repo apps.BackupRepository, nodes *node.NodeService, alerts *node.NodeAlertService, events *node.AlertEventService, users *identity.AuthService, email *identity.NotificationService) *apps.BackupService {
+		svc := apps.NewBackupService(repo)
+		svc.SetFailureNotifier(alerting.NewBackupAlerter(nodes, alerts, events, users, email))
+		return svc
+	},
 	node.NewLogDiagnosticService,
 	connectors.NewService,
 	assistant.NewService,
