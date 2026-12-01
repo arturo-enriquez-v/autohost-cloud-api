@@ -1,0 +1,72 @@
+services:
+  $service-name-db:
+    image: postgres:16-alpine
+    container_name: $service-name-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: "$db-password"
+    volumes:
+      - $service-name-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      start_period: 1m
+    networks:
+      - autohost_net
+
+  $service-name-events:
+    image: clickhouse/clickhouse-server:24.12-alpine
+    container_name: $service-name-events
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+    volumes:
+      - $service-name-events:/var/lib/clickhouse
+      - $service-name-events-logs:/var/log/clickhouse-server
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 -O - http://127.0.0.1:8123/ping || exit 1"]
+      start_period: 1m
+    networks:
+      - autohost_net
+
+  $service-name:
+    image: ghcr.io/plausible/community-edition:v3.2.2
+    container_name: $service-name
+    restart: unless-stopped
+    command: sh -c "/entrypoint.sh db createdb && /entrypoint.sh db migrate && /entrypoint.sh run"
+    ports:
+      - "$port:8000"
+    environment:
+      BASE_URL: "$base-url"
+      SECRET_KEY_BASE: "$secret-key-base"
+      HTTP_PORT: "8000"
+      TMPDIR: /var/lib/plausible/tmp
+      DATABASE_URL: "postgres://postgres:$db-password@$service-name-db:5432/plausible_db"
+      CLICKHOUSE_DATABASE_URL: "http://$service-name-events:8123/plausible_events_db"
+      DISABLE_REGISTRATION: "invite_only"
+    volumes:
+      - $service-name-data:/var/lib/plausible
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    depends_on:
+      $service-name-db:
+        condition: service_healthy
+      $service-name-events:
+        condition: service_healthy
+    networks:
+      - autohost_net
+
+volumes:
+  $service-name-db:
+  $service-name-events:
+  $service-name-events-logs:
+  $service-name-data:
+
+networks:
+  autohost_net:
+    external: true

@@ -1,0 +1,24 @@
+services:
+  $service-name:
+    image: docker.n8n.io/n8nio/n8n:3.5.0
+    container_name: $service-name
+    restart: unless-stopped
+    ports:
+      - "$port:5678"
+    environment:
+      N8N_ENCRYPTION_KEY: "$encryption-key"
+      N8N_SECURE_COOKIE: "$secure-cookie"
+      WEBHOOK_URL: "$webhook-url"
+      GENERIC_TIMEZONE: "$timezone"
+      TZ: "$timezone"
+    volumes:
+      - $service-name-data:/home/node/.n8n
+    networks:
+      - autohost_net
+
+volumes:
+  $service-name-data:
+
+networks:
+  autohost_net:
+    external: true

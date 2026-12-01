@@ -1,0 +1,20 @@
+services:
+  $service-name:
+    image: ghcr.io/alexta69/metube:2026.11.24
+    container_name: $service-name
+    restart: unless-stopped
+    ports:
+      - "$port:8081"
+    environment:
+      DEFAULT_THEME: "auto"
+    volumes:
+      - $service-name-downloads:/downloads
+    networks:
+      - autohost_net
+
+volumes:
+  $service-name-downloads:
+
+networks:
+  autohost_net:
+    external: true

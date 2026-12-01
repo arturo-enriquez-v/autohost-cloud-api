@@ -226,6 +226,85 @@ var Catalog = []AppCatalogEntry{
 			{Key: "redis-password", Label: "Password", Required: true, Secret: true},
 		},
 	},
+	{
+		Name:        "n8n",
+		DisplayName: "n8n",
+		Description: "Workflow automation: connect APIs and apps with a visual editor, triggers and webhooks. Behind HTTPS (e.g. a Caddy route) set Secure Cookie to true and the Webhook URL.",
+		Category:    "automation",
+		EnvVars: []AppEnvVar{
+			{Key: "service-name", Label: "Service Name", Required: true, Default: "n8n"},
+			{Key: "port", Label: "Web Port", Description: "External port to expose n8n", Required: true, Default: "5678"},
+			{Key: "encryption-key", Label: "Encryption Key", Description: "Encrypts the stored credentials; leave empty to generate one and keep it if you move the data", Secret: true, Generate: GenerateHex32},
+			{Key: "secure-cookie", Label: "Secure Cookie", Description: "true only when n8n is served over HTTPS; false lets you log in over http://IP:port", Required: true, Default: "false"},
+			{Key: "webhook-url", Label: "Webhook URL", Description: "Public URL for webhooks, e.g. https://n8n.example.com/ (optional)"},
+			{Key: "timezone", Label: "Time Zone", Description: "Used by schedule triggers, e.g. America/Mexico_City", Required: true, Default: "UTC"},
+		},
+	},
+	{
+		Name:        "actual-budget",
+		DisplayName: "Actual Budget",
+		Description: "Local-first personal finance app with envelope budgeting and sync between devices. The web app needs HTTPS (e.g. a Caddy route) except on localhost.",
+		Category:    "finance",
+		EnvVars: []AppEnvVar{
+			{Key: "service-name", Label: "Service Name", Required: true, Default: "actual-budget"},
+			{Key: "port", Label: "Web Port", Description: "External port to expose Actual", Required: true, Default: "5006"},
+		},
+	},
+	{
+		Name:        "ollama",
+		DisplayName: "Ollama",
+		Description: "Runs large language models locally (Llama, Qwen, Gemma...) behind an HTTP API, on CPU. The API has no authentication: keep the port private (VPN) and pull models with `ollama pull` from the container terminal.",
+		Category:    "ai",
+		EnvVars: []AppEnvVar{
+			{Key: "service-name", Label: "Service Name", Required: true, Default: "ollama"},
+			{Key: "port", Label: "API Port", Description: "External port for the Ollama API", Required: true, Default: "11434"},
+			{Key: "keep-alive", Label: "Keep Alive", Description: "How long a model stays in memory after a request (e.g. 5m, 1h, -1 for always)", Required: true, Default: "5m"},
+		},
+	},
+	{
+		Name:        "excalidraw",
+		DisplayName: "Excalidraw",
+		Description: "Virtual whiteboard for hand-drawn style diagrams. Drawings are kept in the browser; export or save them to files.",
+		Category:    "productivity",
+		EnvVars: []AppEnvVar{
+			{Key: "service-name", Label: "Service Name", Required: true, Default: "excalidraw"},
+			{Key: "port", Label: "Web Port", Description: "External port to expose Excalidraw", Required: true, Default: "8084"},
+		},
+	},
+	{
+		Name:        "metube",
+		DisplayName: "MeTube",
+		Description: "Web UI for yt-dlp: download video and audio from YouTube and many other sites, then get the files from its page.",
+		Category:    "media",
+		EnvVars: []AppEnvVar{
+			{Key: "service-name", Label: "Service Name", Required: true, Default: "metube"},
+			{Key: "port", Label: "Web Port", Description: "External port to expose MeTube", Required: true, Default: "8081"},
+		},
+	},
+	{
+		Name:        "plausible",
+		DisplayName: "Plausible Analytics",
+		Description: "Privacy-friendly web analytics without cookies (Community Edition), with PostgreSQL and ClickHouse. Needs about 2 GB of RAM. The first account becomes the owner; later ones need an invitation.",
+		Category:    "analytics",
+		EnvVars: []AppEnvVar{
+			{Key: "service-name", Label: "Service Name", Required: true, Default: "plausible"},
+			{Key: "port", Label: "Web Port", Description: "External port to expose Plausible", Required: true, Default: "8000"},
+			{Key: "base-url", Label: "Base URL", Description: "The URL you will open Plausible at, e.g. https://analytics.example.com or http://192.168.1.10:8000", Required: true},
+			{Key: "secret-key-base", Label: "Secret Key", Description: "Signs sessions; leave empty to generate one", Secret: true, Generate: GenerateHex32},
+			{Key: "db-password", Label: "Database Password", Description: "Internal PostgreSQL password; leave empty to generate one", Secret: true, Generate: GenerateHex32},
+		},
+	},
+	{
+		Name:        "jellyfin",
+		DisplayName: "Jellyfin",
+		Description: "Media server for your movies, series and music, with apps for TV, phone and browser. The media library starts as an empty volume: upload files into it from the container.",
+		Category:    "media",
+		EnvVars: []AppEnvVar{
+			{Key: "service-name", Label: "Service Name", Required: true, Default: "jellyfin"},
+			{Key: "port", Label: "Web Port", Description: "External port to expose Jellyfin", Required: true, Default: "8096"},
+			{Key: "published-url", Label: "Published URL", Description: "URL the apps use to reach the server, e.g. https://jellyfin.example.com (optional)"},
+		},
+	},
 }
 
 // GetCatalogEntry returns the catalog entry for the given app name.
