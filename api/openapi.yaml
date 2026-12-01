@@ -3109,6 +3109,7 @@ paths:
       tags: [Backups]
       operationId: getBackupStorageUsage
       summary: Get disk usage of the parent backup storage
+      description: Admins only. Usage of the API host's filesystem that holds the parent copies of backups.
       responses:
         "200":
           description: Usage of the filesystem holding parent backup copies.
@@ -3118,6 +3119,8 @@ paths:
                 $ref: "#/components/schemas/StorageUsage"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenJSON"
         "500":
           $ref: "#/components/responses/InternalErrorJSON"
 

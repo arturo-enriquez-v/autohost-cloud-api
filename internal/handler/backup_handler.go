@@ -605,7 +605,14 @@ func (h *BackupHandler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
 	writeJSONError(w, "backup file is not available on parent, source, or replica node", http.StatusNotFound)
 }
 
+// GetStorageUsage reports the disk usage of the API host's backup storage. It describes the platform's
+// own server, not a node, so only admins can see it.
 func (h *BackupHandler) GetStorageUsage(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.GetClaims(r.Context())
+	if claims == nil || !checkAdminAccess(r.Context(), h.rbacSvc, claims.UserID) {
+		writeJSONError(w, "forbidden: admin only", http.StatusForbidden)
+		return
+	}
 	usage, err := platform.GetStorageUsage(platform.BackupsDir())
 	if err != nil {
 		writeJSONError(w, "could not inspect storage usage", http.StatusInternalServerError)
