@@ -4,7 +4,6 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -18,6 +17,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
+	"github.com/arturo/autohost-cloud-api/internal/platform"
 )
 
 // NodeContainerHandler streams real-time Docker container list snapshots from a
@@ -161,15 +161,15 @@ func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.R
 		}
 
 		// Subscribe to container updates for this node
-		pubsub := h.redis.Subscribe(r.Context(), fmt.Sprintf("nodes:%s:containers", nodeID))
-		defer pubsub.Close()
+		channel := platform.ContainerStreamChannel(nodeID)
+		pubsub := h.redis.Subscribe(r.Context(), channel)
 		redisCh := pubsub.Channel()
+		// Leave the channel first, then ask to stop only if nobody else (another tab) is still listening:
+		// the stop applies to the whole node, not to this tab.
+		defer stopContainerStreamIfIdle(h.redis, pubsub, nodeID)
 
 		// Request gRPC server to start streaming containers for this node
-		_ = h.redis.Publish(r.Context(), fmt.Sprintf("nodes:%s:containers:cmd", nodeID), "start").Err()
-		defer func() {
-			_ = h.redis.Publish(context.Background(), fmt.Sprintf("nodes:%s:containers:cmd", nodeID), "stop").Err()
-		}()
+		_ = h.redis.Publish(r.Context(), channel+":cmd", "start").Err()
 
 		for {
 			select {

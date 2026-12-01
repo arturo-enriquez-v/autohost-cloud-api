@@ -246,8 +246,10 @@ func (s *NodeAgentServer) Connect(
 // resumeNodeState restores what a (re)connected node should be doing: the agent drops all streams and
 // health-check loops when it disconnects, and may have missed jobs dispatched while it was offline.
 func (s *NodeAgentServer) resumeNodeState(nodeID string) {
-	// Re-issue StreamContainers if there are active subscribers waiting.
-	if s.containerBroker.hasSubscribers(nodeID) {
+	// Re-issue StreamContainers if there are active subscribers waiting, in this process or (with Redis)
+	// behind another API instance.
+	if s.containerBroker.hasSubscribers(nodeID) ||
+		(s.redis != nil && platform.StreamHasListeners(context.Background(), s.redis, platform.ContainerStreamChannel(nodeID))) {
 		if err := s.containerBroker.startStream(nodeID); err != nil {
 			log.Printf("[gRPC] re-start container stream for node %s: %v", nodeID, err)
 		} else {
@@ -523,6 +525,13 @@ func (s *NodeAgentServer) listenContainerCommands() {
 						log.Printf("[gRPC] start container stream for node %s error: %v", targetNodeID, err)
 					}
 				case "stop":
+					// A stop is sent when one viewer leaves; others (another tab, another API instance) may
+					// still be listening to the same node.
+					if platform.StreamHasListeners(context.Background(), s.redis, platform.ContainerStreamChannel(targetNodeID)) ||
+						s.containerBroker.hasSubscribers(targetNodeID) {
+						log.Printf("[gRPC] keeping container stream of node %s: still has listeners", targetNodeID)
+						continue
+					}
 					log.Printf("[gRPC] received container stream stop for node %s via Redis", targetNodeID)
 					if err := s.containerBroker.stopStream(targetNodeID); err != nil {
 						log.Printf("[gRPC] stop container stream for node %s error: %v", targetNodeID, err)

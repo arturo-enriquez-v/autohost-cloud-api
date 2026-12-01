@@ -19,6 +19,7 @@ import (
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/arturo/autohost-cloud-api/internal/handler/response"
+	"github.com/arturo/autohost-cloud-api/internal/platform"
 )
 
 // defaultContainerSnapshotTimeout bounds how long listContainers waits for the agent to report. It stays
@@ -181,15 +182,8 @@ func (s redisContainerSource) Fetch(ctx context.Context, nodeID string) ([]byte,
 		_ = pubsub.Close()
 		return nil, err
 	}
-	defer func() {
-		_ = pubsub.Close()
-		// Stop the agent's stream only when nobody else (such as an open browser tab) is listening.
-		bg, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if subs, err := s.rdb.PubSubNumSub(bg, channel).Result(); err == nil && subs[channel] == 0 {
-			_ = s.rdb.Publish(bg, channel+":cmd", "stop").Err()
-		}
-	}()
+	// Stop the agent's stream only when nobody else (such as an open browser tab) is listening.
+	defer stopContainerStreamIfIdle(s.rdb, pubsub, nodeID)
 
 	if err := s.rdb.Publish(ctx, channel+":cmd", "start").Err(); err != nil {
 		return nil, err
@@ -227,5 +221,19 @@ func (s brokerContainerSource) Fetch(ctx context.Context, nodeID string) ([]byte
 		return json.Marshal(containerListFromPayload(snapshot))
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+// stopContainerStreamIfIdle leaves the node's container channel and, if nobody else is subscribed to it,
+// asks the gRPC instance holding the agent to stop streaming. The gRPC side checks again before stopping.
+func stopContainerStreamIfIdle(rdb *redis.Client, pubsub *redis.PubSub, nodeID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	channel := platform.ContainerStreamChannel(nodeID)
+	// Unsubscribe explicitly before closing, so this subscriber is not counted below.
+	_ = pubsub.Unsubscribe(ctx, channel)
+	_ = pubsub.Close()
+	if !platform.StreamHasListeners(ctx, rdb, channel) {
+		_ = rdb.Publish(ctx, channel+":cmd", "stop").Err()
 	}
 }
