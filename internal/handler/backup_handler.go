@@ -65,9 +65,7 @@ func NewBackupHandler(
 		jobDispatcher = disp
 	}
 	bh.runner = apps.NewBackupRunner(backupSvc, jobSvc, jobDispatcher)
-	if backupSvc != nil {
-		backupSvc.SetOnJobCompleted(bh.files.ReplicateAfterJob)
-	}
+	// Replicating finished backups is wired in app.WireBackupReplication, which runs in every mode.
 	return bh
 }
 
