@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,18 +13,51 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"github.com/go-chi/chi/v5"
 )
+
+// externalLogIngestLimiter caps the entries one ingestion token can send, so a leaked token cannot fill
+// the table.
+var externalLogIngestLimiter = middleware.NewRateLimiter(600, time.Minute)
 
 type ExternalLogHandler struct {
 	service *node.ExternalLogService
 	nodeSvc *node.NodeService
+	rbacSvc *identity.RBACService
 }
 
 func NewExternalLogHandler(service *node.ExternalLogService, nodeSvc *node.NodeService) *ExternalLogHandler {
 	return &ExternalLogHandler{service: service, nodeSvc: nodeSvc}
+}
+
+func (h *ExternalLogHandler) SetRBACService(rbac *identity.RBACService) {
+	h.rbacSvc = rbac
+}
+
+// canLogToNode reports whether entries of userID may point at nodeID: they need to see that node's logs.
+func (h *ExternalLogHandler) canLogToNode(ctx context.Context, userID, nodeID string) bool {
+	if h.nodeSvc == nil && h.rbacSvc == nil {
+		return false
+	}
+	_, status := checkNodeIDAccess(ctx, h.rbacSvc, h.nodeSvc, nodeID, userID, identity.PermLogsRead)
+	return status == http.StatusOK
+}
+
+// ingestRateLimit limits each ingestion token (after ExternalLogAuth).
+func ingestRateLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token := middleware.GetExternalLogToken(r.Context()); token != nil {
+			if ok, retry := externalLogIngestLimiter.Allow("token:" + token.ID); !ok {
+				middleware.WriteRateLimited(w, retry)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *ExternalLogHandler) resolveIngestURL(r *http.Request) string {
@@ -56,6 +90,7 @@ func (h *ExternalLogHandler) resolveIngestURL(r *http.Request) string {
 func (h *ExternalLogHandler) IngestRoutes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.ExternalLogAuth(h.service))
+	r.Use(ingestRateLimit)
 	r.Post("/", h.IngestLog)
 	r.Post("/ingest", h.IngestLog)
 	return r
@@ -91,6 +126,22 @@ func (h *ExternalLogHandler) IngestLog(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
 		return
+	}
+
+	// An entry may name a node only if the token's owner can see it, and never move a token bound to a
+	// node to another one.
+	if input.NodeID != nil {
+		if nodeID := strings.TrimSpace(*input.NodeID); nodeID != "" {
+			if token.NodeID != nil && *token.NodeID != "" {
+				if nodeID != *token.NodeID {
+					response.RespondError(w, http.StatusBadRequest, "node_id does not match the token's node")
+					return
+				}
+			} else if !h.canLogToNode(r.Context(), token.UserID, nodeID) {
+				response.RespondError(w, http.StatusForbidden, "forbidden: no access to node_id")
+				return
+			}
+		}
 	}
 
 	logEntry, err := h.service.IngestLog(r.Context(), token, input)
@@ -240,6 +291,16 @@ func (h *ExternalLogHandler) CreateToken(w http.ResponseWriter, r *http.Request)
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
 		return
+	}
+	if input.NodeID != nil {
+		if nodeID := strings.TrimSpace(*input.NodeID); nodeID == "" {
+			input.NodeID = nil
+		} else if !h.canLogToNode(r.Context(), claims.UserID, nodeID) {
+			response.RespondError(w, http.StatusForbidden, "forbidden: no access to node_id")
+			return
+		} else {
+			input.NodeID = &nodeID
+		}
 	}
 
 	res, err := h.service.CreateToken(r.Context(), claims.UserID, input)

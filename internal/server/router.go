@@ -99,6 +99,9 @@ func NewRouter(p RouterParams) *chi.Mux {
 		if p.NodeTerminalHandler != nil {
 			p.NodeTerminalHandler.SetRBACService(p.RBACService)
 		}
+		if p.ExternalLogHandler != nil {
+			p.ExternalLogHandler.SetRBACService(p.RBACService)
+		}
 		if p.NodeFileHandler != nil {
 			p.NodeFileHandler.SetRBACService(p.RBACService)
 		}

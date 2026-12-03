@@ -4996,7 +4996,9 @@ paths:
       summary: Send a log entry
       description: |
         Stores one entry for the token's owner. `POST /v1/external-logs/ingest/ingest` does the same (an
-        unintended alias). The body is limited to 2 MB.
+        unintended alias). The body is limited to 2 MB and each token to 600 entries per minute. An entry's
+        `node_id` must be the token's node when the token has one; otherwise the token's owner needs
+        `logs:read` on that node.
       security:
         - externalLogToken: []
         - externalLogApiKey: []
@@ -5027,6 +5029,11 @@ paths:
               schema:
                 type: string
                 examples: ['{"error":"log title is required"}']
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: node_id does not match the token's node
         "401":
           description: Missing, unknown or revoked token.
           content:
@@ -5034,6 +5041,10 @@ paths:
               schema:
                 type: string
                 examples: ['{"error":"token has been revoked"}']
+        "403":
+          $ref: "#/components/responses/ForbiddenJSON"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /v1/external-logs/ingest/ingest:
     post:
@@ -5077,6 +5088,10 @@ paths:
             text/plain:
               schema:
                 type: string
+        "403":
+          $ref: "#/components/responses/ForbiddenJSON"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /v1/external-logs:
     get:
@@ -5231,7 +5246,9 @@ paths:
                 node_id:
                   type: string
                   format: uuid
-                  description: Default node for entries sent with this token (an entry's own `node_id` wins).
+                  description: |
+                    Node of the entries sent with this token; they cannot name another one. Requires
+                    `logs:read` on it.
       responses:
         "201":
           description: Created.
@@ -5258,6 +5275,8 @@ paths:
                 examples: ['{"error":"token name is required"}']
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenJSON"
 
   /v1/external-log-tokens/{id}:
     delete:
