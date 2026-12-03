@@ -134,6 +134,10 @@ func (s *NodeAgentServer) syncVM(nodeID string, job *jobs.Job, jobErr string, su
 			return
 		}
 		vm.ErrorMessage = ""
+		// The guest still has to boot and enroll its agent (LinkNodeByHostname sets it running).
+		if vm.Status == string(infra.StatusCreating) && (vm.NodeID == nil || *vm.NodeID == "") {
+			vm.Status = string(infra.StatusProvisioning)
+		}
 		_, _ = s.vmRepo.Update(ctx, vm)
 		return
 	}
@@ -149,8 +153,12 @@ func (s *NodeAgentServer) syncVM(nodeID string, job *jobs.Job, jobErr string, su
 	}
 	if !succeeded {
 		vm.ErrorMessage = jobErr
-		if action == "start" {
+		// Back to the status before the action (ActionVM set starting/stopping).
+		switch action {
+		case "start":
 			vm.Status = string(infra.StatusStopped)
+		case "stop":
+			vm.Status = string(infra.StatusRunning)
 		}
 	} else {
 		vm.ErrorMessage = ""

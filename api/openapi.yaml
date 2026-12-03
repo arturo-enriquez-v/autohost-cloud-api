@@ -3299,7 +3299,9 @@ paths:
       summary: Create a virtual machine
       description: |
         Requires `vms:manage` on the host node. The VM is created asynchronously: the record starts as
-        `creating` and becomes `running` once the agent has booted it. Out-of-range specs are clamped
+        `creating`, becomes `provisioning` when the host has created it, and `running` once the guest's
+        agent enrolls. A VM still provisioning after 30 minutes becomes `error` with the reason in
+        `error_message`. Out-of-range specs are clamped
         (1–64 vCPUs, 512 MB–256 GB RAM, 5–2000 GB disk); missing ones get defaults.
       requestBody:
         required: true
@@ -3460,8 +3462,9 @@ paths:
       summary: Start, stop, reboot or destroy a virtual machine
       description: |
         Requires `vms:action` on the host node (`vms:manage` for `destroy`, which behaves like
-        `DELETE /v1/vms/{vmId}`). The action is sent to the host as a job; `start` and `stop` update the
-        VM's status right away, without waiting for the host.
+        `DELETE /v1/vms/{vmId}`). The action is sent to the host as a job; `start` and `stop` leave the VM
+        `starting` or `stopping` until the host reports the result, which sets `running` or `stopped` (or
+        restores the previous status, with `error_message`, if the action failed).
       requestBody:
         required: true
         content:
@@ -9140,7 +9143,7 @@ components:
 
     VMStatus:
       type: string
-      enum: [creating, running, stopped, error, destroyed]
+      enum: [creating, provisioning, running, starting, stopping, stopped, error, destroyed]
 
     VM:
       type: object

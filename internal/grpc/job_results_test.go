@@ -110,6 +110,7 @@ func TestHandleJobResult_RejectsOtherNodesJobs(t *testing.T) {
 }
 
 func TestHandleJobResult_SyncsVMs(t *testing.T) {
+	guestNode := "guest-node"
 	tests := []struct {
 		name       string
 		job        *jobs.Job
@@ -129,17 +130,24 @@ func TestHandleJobResult_SyncsVMs(t *testing.T) {
 			wantErrMsg: "no space left",
 		},
 		{
-			name:       "vm.create succeeded keeps status and clears error",
+			name:       "vm.create succeeded moves to provisioning and clears error",
 			job:        &jobs.Job{ID: "j", NodeID: "host", CommandName: "vm.create", Params: `{"vm_id":"vm-1"}`},
 			status:     pb.JobStatus_JOB_STATUS_COMPLETED,
 			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusCreating), ErrorMessage: "old"},
-			wantStatus: string(infra.StatusCreating),
+			wantStatus: string(infra.StatusProvisioning),
+		},
+		{
+			name:       "vm.create succeeded after the guest already enrolled keeps running",
+			job:        &jobs.Job{ID: "j", NodeID: "host", CommandName: "vm.create", Params: `{"vm_id":"vm-1"}`},
+			status:     pb.JobStatus_JOB_STATUS_COMPLETED,
+			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusRunning), NodeID: &guestNode},
+			wantStatus: string(infra.StatusRunning),
 		},
 		{
 			name:       "vm.start succeeded",
 			job:        &jobs.Job{ID: "j", NodeID: "host", CommandName: "vm.start.web"},
 			status:     pb.JobStatus_JOB_STATUS_COMPLETED,
-			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusStopped)},
+			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusStarting)},
 			wantStatus: string(infra.StatusRunning),
 		},
 		{
@@ -147,15 +155,24 @@ func TestHandleJobResult_SyncsVMs(t *testing.T) {
 			job:        &jobs.Job{ID: "j", NodeID: "host", CommandName: "vm.start.web"},
 			status:     pb.JobStatus_JOB_STATUS_FAILED,
 			errMsg:     "domain not found",
-			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusRunning)},
+			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusStarting)},
 			wantStatus: string(infra.StatusStopped),
 			wantErrMsg: "domain not found",
+		},
+		{
+			name:       "vm.stop failed",
+			job:        &jobs.Job{ID: "j", NodeID: "host", CommandName: "vm.stop.web"},
+			status:     pb.JobStatus_JOB_STATUS_FAILED,
+			errMsg:     "timeout",
+			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusStopping)},
+			wantStatus: string(infra.StatusRunning),
+			wantErrMsg: "timeout",
 		},
 		{
 			name:       "vm.stop succeeded",
 			job:        &jobs.Job{ID: "j", NodeID: "host", CommandName: "vm.stop.web"},
 			status:     pb.JobStatus_JOB_STATUS_COMPLETED,
-			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusRunning)},
+			vm:         infra.VM{ID: "vm-1", HostNodeID: "host", Name: "web", Status: string(infra.StatusStopping)},
 			wantStatus: string(infra.StatusStopped),
 		},
 		{

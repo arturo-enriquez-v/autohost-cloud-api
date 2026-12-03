@@ -38,12 +38,22 @@ var validVMName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 type VMStatus string
 
 const (
-	StatusCreating  VMStatus = "creating"
-	StatusRunning   VMStatus = "running"
-	StatusStopped   VMStatus = "stopped"
-	StatusError     VMStatus = "error"
-	StatusDestroyed VMStatus = "destroyed"
+	StatusCreating VMStatus = "creating" // vm.create job sent to the host
+	// The host created the VM; the guest is booting, installing the agent and enrolling.
+	StatusProvisioning VMStatus = "provisioning"
+	StatusRunning      VMStatus = "running"
+	StatusStarting     VMStatus = "starting" // vm.start job sent, waiting for the host
+	StatusStopping     VMStatus = "stopping" // vm.stop job sent, waiting for the host
+	StatusStopped      VMStatus = "stopped"
+	StatusError        VMStatus = "error"
+	StatusDestroyed    VMStatus = "destroyed"
 )
+
+// ProvisioningTimeout is how long a created VM may take to enroll its agent before it is shown as failed.
+const ProvisioningTimeout = 30 * time.Minute
+
+// ErrMsgEnrollTimeout explains a VM that never enrolled.
+const ErrMsgEnrollTimeout = "the VM was created but its agent did not enroll within 30 minutes: check cloud-init in the VM console (the VM must reach the API URL)"
 
 type VM struct {
 	ID            string    `db:"id"               json:"id"`
@@ -95,6 +105,7 @@ type VMService struct {
 	enrollSvc  *node.EnrollmentService
 	jobService *jobs.JobService
 	dispatcher VMDispatcher
+	now        func() time.Time
 }
 
 func NewVMService(
@@ -110,6 +121,7 @@ func NewVMService(
 		enrollSvc:  enrollSvc,
 		jobService: jobService,
 		dispatcher: dispatcher,
+		now:        time.Now,
 	}
 }
 
@@ -292,15 +304,30 @@ func (s *VMService) ActionVM(ctx context.Context, vmID, userID, action string) e
 		return nil
 	}
 
+	// The job result sets the final status (or restores the previous one if it fails).
 	if action == "start" {
-		v.Status = string(StatusRunning)
+		v.Status = string(StatusStarting)
 		_, _ = s.repo.Update(ctx, v)
 	} else if action == "stop" {
-		v.Status = string(StatusStopped)
+		v.Status = string(StatusStopping)
 		_, _ = s.repo.Update(ctx, v)
 	}
 
 	return nil
+}
+
+// expireProvisioning marks a VM that has been provisioning for longer than ProvisioningTimeout as failed.
+func (s *VMService) expireProvisioning(ctx context.Context, v *VM) {
+	if v == nil || v.Status != string(StatusProvisioning) || s.now().Sub(v.UpdatedAt) < ProvisioningTimeout {
+		return
+	}
+	v.Status = string(StatusError)
+	v.ErrorMessage = ErrMsgEnrollTimeout
+	if updated, err := s.repo.Update(ctx, v); err != nil {
+		log.Printf("[VM Service] mark vm %s as failed to enroll: %v", v.ID, err)
+	} else if updated != nil {
+		*v = *updated
+	}
 }
 
 // ListByHost returns all VMs created on the given host node.
@@ -312,7 +339,11 @@ func (s *VMService) ListByHost(ctx context.Context, hostNodeID, userID string) (
 	if hostNode.OwnerID == nil || *hostNode.OwnerID != userID {
 		return nil, ErrVMUnauthorized
 	}
-	return s.repo.ListByHost(ctx, hostNodeID)
+	vms, err := s.repo.ListByHost(ctx, hostNodeID)
+	for _, v := range vms {
+		s.expireProvisioning(ctx, v)
+	}
+	return vms, err
 }
 
 // GetByID returns the details of a specific VM.
@@ -324,12 +355,17 @@ func (s *VMService) GetByID(ctx context.Context, vmID, userID string) (*VM, erro
 	if v.OwnerID != userID {
 		return nil, ErrVMUnauthorized
 	}
+	s.expireProvisioning(ctx, v)
 	return v, nil
 }
 
 // GetByIDUnchecked returns the VM record without OwnerID check (for RBAC-evaluated callers).
 func (s *VMService) GetByIDUnchecked(ctx context.Context, vmID string) (*VM, error) {
-	return s.repo.GetByID(ctx, vmID)
+	v, err := s.repo.GetByID(ctx, vmID)
+	if err == nil {
+		s.expireProvisioning(ctx, v)
+	}
+	return v, err
 }
 
 // ResolveHostOwnerID returns the OwnerID of a host node so RBAC-authorized members can operate on host VMs.
