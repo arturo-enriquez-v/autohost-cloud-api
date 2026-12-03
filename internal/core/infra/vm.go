@@ -52,6 +52,11 @@ const (
 // ProvisioningTimeout is how long a created VM may take to enroll its agent before it is shown as failed.
 const ProvisioningTimeout = 30 * time.Minute
 
+// VMEnrollTokenTTL is how long the token baked into a new VM's cloud-init can enroll it. It is single
+// use; the TTL only matters for VMs that never enroll. It covers the image download plus
+// ProvisioningTimeout, so a slow VM marked as failed can still enroll (and become running) for a while.
+const VMEnrollTokenTTL = 2 * time.Hour
+
 // ErrMsgEnrollTimeout explains a VM that never enrolled.
 const ErrMsgEnrollTimeout = "the VM was created but its agent did not enroll within 30 minutes: check cloud-init in the VM console (the VM must reach the API URL)"
 
@@ -192,7 +197,7 @@ func (s *VMService) CreateVM(ctx context.Context, hostNodeID, userID string, req
 		return nil, fmt.Errorf("generate enroll token: %w", err)
 	}
 
-	expiresAt := time.Now().Add(24 * time.Hour)
+	expiresAt := time.Now().Add(VMEnrollTokenTTL)
 	if err := s.enrollSvc.CreateEnrollToken(hash, userID, expiresAt); err != nil {
 		return nil, fmt.Errorf("save enroll token: %w", err)
 	}
