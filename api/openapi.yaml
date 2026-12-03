@@ -7830,12 +7830,12 @@ components:
             type: string
             examples: ["forbidden: admin only"]
     CloudflareProcessError:
-      description: cloudflared could not be downloaded or started. The message describes the cause.
+      description: cloudflared could not be downloaded or started. The cause is only in the API logs.
       content:
         text/plain:
           schema:
             type: string
-            examples: ["failed to start quick tunnel: exec: \"cloudflared\": executable file not found"]
+            examples: [could not start the quick tunnel]
     CloudflareInvalidDomain:
       description: Malformed JSON or an invalid hostname.
       content:

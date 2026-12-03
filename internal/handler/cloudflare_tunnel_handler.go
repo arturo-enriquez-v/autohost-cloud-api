@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -143,7 +144,8 @@ func writeTunnelError(w http.ResponseWriter, err error, persistMsg string) {
 	case errors.Is(err, network.ErrCFPersist):
 		http.Error(w, persistMsg, http.StatusInternalServerError)
 	default:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("[ERROR] cloudflare tunnel: %v", err)
+		http.Error(w, "cloudflare tunnel operation failed", http.StatusInternalServerError)
 	}
 }
 
@@ -207,7 +209,8 @@ func (h *CloudflareTunnelHandler) StartLogin(w http.ResponseWriter, r *http.Requ
 	}
 	loginURL, err := h.tunnel.StartLogin()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("[ERROR] cloudflare tunnel login: %v", err)
+		http.Error(w, "could not start the Cloudflare login", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -227,7 +230,8 @@ func (h *CloudflareTunnelHandler) StartQuickTunnel(w http.ResponseWriter, r *htt
 	}
 	quickURL, err := h.tunnel.StartQuickTunnel()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("[ERROR] cloudflare quick tunnel: %v", err)
+		http.Error(w, "could not start the quick tunnel", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
