@@ -558,6 +558,8 @@ func (h *BackupHandler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.rbacSvc != nil {
+		// backups:create, not backups:read: the archive holds all of the container's data (databases,
+		// secrets), and viewers have backups:read.
 		if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, rec.NodeID, identity.PermBackupsCreate); err != nil || !ok {
 			writeJSONError(w, "forbidden", http.StatusForbidden)
 			return
