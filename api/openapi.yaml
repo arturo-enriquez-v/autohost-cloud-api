@@ -5693,7 +5693,9 @@ paths:
       tags: [Telegram bots]
       operationId: testTelegramBot
       summary: Send a test message
-      description: Sends a test message from the server with the given token and chat ID. Nothing is saved.
+      description: |
+        Sends a test message from the server with the given token and chat ID. Nothing is saved. Limited to
+        10 messages per user every 10 minutes.
       requestBody:
         required: true
         content:
@@ -5722,7 +5724,8 @@ paths:
                     type: string
         "400":
           description: |
-            Missing fields (`text/plain`), or Telegram rejected the message (JSON, with Telegram's error).
+            Missing fields (`text/plain`), or a token or chat ID that does not look valid, or Telegram did not
+            accept the message (JSON, with a fixed message; Telegram's error is only logged).
           content:
             text/plain:
               schema:
@@ -5733,6 +5736,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /v1/notifications/summary:
     get:

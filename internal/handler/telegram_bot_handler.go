@@ -6,20 +6,35 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
+	"regexp"
+	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
 	"github.com/go-chi/chi/v5"
 )
 
+// telegramTestLimiter caps test messages per user: the API sends them from its own IP.
+var telegramTestLimiter = middleware.NewRateLimiter(10, 10*time.Minute)
+
+// Shapes of a @BotFather token ("123456:ABC-...") and of a chat ID (numeric, or "@channel").
+var (
+	telegramBotTokenRe = regexp.MustCompile(`^(bot)?[0-9]{1,20}:[A-Za-z0-9_-]{20,100}$`)
+	telegramChatIDRe   = regexp.MustCompile(`^(-?[0-9]{1,20}|@[A-Za-z0-9_]{4,64})$`)
+)
+
 type TelegramBotHandler struct {
 	service *identity.TelegramBotService
+	send    func(botToken, chatID, message string) error
+	limiter *middleware.RateLimiter
 }
 
 func NewTelegramBotHandler(service *identity.TelegramBotService) *TelegramBotHandler {
-	return &TelegramBotHandler{service: service}
+	return &TelegramBotHandler{service: service, send: platform.SendTelegramMessage, limiter: telegramTestLimiter}
 }
 
 func (h *TelegramBotHandler) Routes() chi.Router {
@@ -172,11 +187,19 @@ func (h *TelegramBotHandler) Test(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !telegramBotTokenRe.MatchString(req.BotToken) || !telegramChatIDRe.MatchString(req.ChatID) {
+		response.RespondError(w, http.StatusBadRequest, "invalid bot token or chat id format")
+		return
+	}
+	if ok, retry := h.limiter.Allow("user:" + claims.UserID); !ok {
+		middleware.WriteRateLimited(w, retry)
+		return
+	}
+
 	msg := "✅ <b>AutoHost Test Notification</b>\nYour Telegram bot configuration is working correctly!"
-	if err := platform.SendTelegramMessage(req.BotToken, req.ChatID, msg); err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	if err := h.send(req.BotToken, req.ChatID, msg); err != nil {
+		log.Printf("[telegram-bots] test message for user %s failed: %v", claims.UserID, err)
+		response.RespondError(w, http.StatusBadRequest, "Telegram did not accept the message: check the bot token, the chat ID and that the bot can write to that chat")
 		return
 	}
 

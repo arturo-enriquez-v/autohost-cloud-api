@@ -6,14 +6,16 @@ package platform
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
-// telegramAPIBase is the Telegram Bot API base URL.
-const telegramAPIBase = "https://api.telegram.org"
+// telegramAPIBase is the Telegram Bot API base URL (a variable so tests can point it elsewhere).
+var telegramAPIBase = "https://api.telegram.org"
 
 var telegramHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
@@ -38,9 +40,14 @@ func SendTelegramMessage(botToken, chatID, message string) error {
 	// since the URL already adds "/bot" before the token.
 	token := strings.TrimPrefix(botToken, "bot")
 
-	url := fmt.Sprintf("%s/bot%s/sendMessage", telegramAPIBase, token)
-	resp, err := telegramHTTPClient.Post(url, "application/json", bytes.NewReader(body))
+	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", telegramAPIBase, token)
+	resp, err := telegramHTTPClient.Post(endpoint, "application/json", bytes.NewReader(body))
 	if err != nil {
+		// The request URL carries the bot token: keep it out of the error, which ends up in logs.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err
+		}
 		return fmt.Errorf("telegram: http post: %w", err)
 	}
 	defer resp.Body.Close()
