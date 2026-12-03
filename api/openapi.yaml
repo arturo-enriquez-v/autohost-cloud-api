@@ -4998,8 +4998,7 @@ paths:
       operationId: ingestExternalLog
       summary: Send a log entry
       description: |
-        Stores one entry for the token's owner. `POST /v1/external-logs/ingest/ingest` does the same (an
-        unintended alias). The body is limited to 2 MB and each token to 600 entries per minute. An entry's
+        Stores one entry for the token's owner. The body is limited to 2 MB and each token to 600 entries per minute. An entry's
         `node_id` must be the token's node when the token has one; otherwise the token's owner needs
         `logs:read` on that node.
       security:
@@ -5026,75 +5025,33 @@ paths:
                   log:
                     $ref: "#/components/schemas/ExternalLog"
         "400":
-          description: Malformed JSON, `title` missing, or the entry could not be stored.
+          description: |
+            Malformed JSON (`text/plain` with a JSON body), or `title` missing or a `node_id` other than the
+            token's (JSON).
           content:
             text/plain:
               schema:
                 type: string
-                examples: ['{"error":"log title is required"}']
+                examples: ['{"error":"invalid json body"}']
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
               example:
-                error: node_id does not match the token's node
+                error: log title is required
         "401":
           description: Missing, unknown or revoked token.
-          content:
-            text/plain:
-              schema:
-                type: string
-                examples: ['{"error":"token has been revoked"}']
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-
-  /v1/external-logs/ingest/ingest:
-    post:
-      tags: [External logs]
-      operationId: ingestExternalLogAlias
-      summary: Send a log entry (alias)
-      deprecated: true
-      description: Same as `POST /v1/external-logs/ingest`. Do not use it; it will be removed.
-      security:
-        - externalLogToken: []
-        - externalLogApiKey: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ExternalLogInput"
-      responses:
-        "201":
-          description: Stored. Same body as `POST /v1/external-logs/ingest`.
           content:
             application/json:
               schema:
-                type: object
-                required: [success, log]
-                properties:
-                  success:
-                    type: boolean
-                    const: true
-                  log:
-                    $ref: "#/components/schemas/ExternalLog"
-        "400":
-          description: Malformed JSON, `title` missing, or the entry could not be stored.
-          content:
-            text/plain:
-              schema:
-                type: string
-        "401":
-          description: Missing, unknown or revoked token.
-          content:
-            text/plain:
-              schema:
-                type: string
+                $ref: "#/components/schemas/Error"
+              example:
+                error: token has been revoked
         "403":
           $ref: "#/components/responses/ForbiddenJSON"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/external-logs:
     get:
@@ -5195,15 +5152,18 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessTrue"
-        "400":
-          description: The entry does not exist or is not yours (also returned for other errors).
-          content:
-            text/plain:
-              schema:
-                type: string
-                examples: ['{"error":"log entry not found"}']
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The entry does not exist or is not yours.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: log entry not found
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/external-log-tokens:
     get:
@@ -5270,16 +5230,23 @@ paths:
                   ingest_url:
                     $ref: "#/components/schemas/ExternalLogIngestURL"
         "400":
-          description: Malformed JSON, `name` missing, or the token could not be stored.
+          description: Malformed JSON (`text/plain` with a JSON body) or `name` missing (JSON).
           content:
             text/plain:
               schema:
                 type: string
-                examples: ['{"error":"token name is required"}']
+                examples: ['{"error":"invalid json body"}']
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: token name is required
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/ForbiddenJSON"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/external-log-tokens/{id}:
     delete:
@@ -5297,15 +5264,18 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessTrue"
-        "400":
-          description: The token does not exist, is not yours or is already revoked (also returned for other errors).
-          content:
-            text/plain:
-              schema:
-                type: string
-                examples: ['{"error":"token not found or already revoked"}']
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The token does not exist, is not yours or is already revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: token not found or already revoked
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/log-diagnostics/collect:
     post:

@@ -78,11 +78,14 @@ func (r *ExternalLogRepository) RevokeToken(ctx context.Context, userID, tokenID
 	query := `UPDATE external_log_tokens SET revoked_at = NOW() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`
 	res, err := r.db.ExecContext(ctx, query, tokenID, userID)
 	if err != nil {
+		if isInvalidUUID(err) {
+			return node.ErrExternalLogTokenNotFound
+		}
 		return err
 	}
 	rows, err := res.RowsAffected()
 	if err == nil && rows == 0 {
-		return fmt.Errorf("token not found or already revoked")
+		return node.ErrExternalLogTokenNotFound
 	}
 	return nil
 }
@@ -274,11 +277,14 @@ func (r *ExternalLogRepository) DeleteLog(ctx context.Context, userID, logID str
 	query := `DELETE FROM external_logs WHERE id = $1 AND user_id = $2`
 	res, err := r.db.ExecContext(ctx, query, logID, userID)
 	if err != nil {
+		if isInvalidUUID(err) {
+			return node.ErrExternalLogNotFound
+		}
 		return err
 	}
 	rows, err := res.RowsAffected()
 	if err == nil && rows == 0 {
-		return fmt.Errorf("log entry not found")
+		return node.ErrExternalLogNotFound
 	}
 	return nil
 }

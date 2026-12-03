@@ -6,7 +6,9 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -92,7 +94,6 @@ func (h *ExternalLogHandler) IngestRoutes() chi.Router {
 	r.Use(middleware.ExternalLogAuth(h.service))
 	r.Use(ingestRateLimit)
 	r.Post("/", h.IngestLog)
-	r.Post("/ingest", h.IngestLog)
 	return r
 }
 
@@ -146,7 +147,7 @@ func (h *ExternalLogHandler) IngestLog(w http.ResponseWriter, r *http.Request) {
 
 	logEntry, err := h.service.IngestLog(r.Context(), token, input)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+		writeExternalLogError(w, "ingest log", err)
 		return
 	}
 
@@ -233,7 +234,7 @@ func (h *ExternalLogHandler) DeleteLog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.service.DeleteLog(r.Context(), claims.UserID, logID); err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+		writeExternalLogError(w, "delete log", err)
 		return
 	}
 
@@ -305,7 +306,7 @@ func (h *ExternalLogHandler) CreateToken(w http.ResponseWriter, r *http.Request)
 
 	res, err := h.service.CreateToken(r.Context(), claims.UserID, input)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+		writeExternalLogError(w, "create token", err)
 		return
 	}
 
@@ -333,10 +334,24 @@ func (h *ExternalLogHandler) RevokeToken(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := h.service.RevokeToken(r.Context(), claims.UserID, tokenID); err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+		writeExternalLogError(w, "revoke token", err)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]bool{"success": true})
+}
+
+// writeExternalLogError maps the external log service's errors to HTTP: unknown entries or tokens are 404,
+// invalid input 400; anything else is logged and answered with a fixed 500.
+func writeExternalLogError(w http.ResponseWriter, op string, err error) {
+	switch {
+	case errors.Is(err, node.ErrExternalLogNotFound), errors.Is(err, node.ErrExternalLogTokenNotFound):
+		response.RespondError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, node.ErrInvalidExternalLog):
+		response.RespondError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), node.ErrInvalidExternalLog.Error()+": "))
+	default:
+		log.Printf("[ERROR] external logs: %s: %v", op, err)
+		response.RespondError(w, http.StatusInternalServerError, "could not "+op)
+	}
 }
