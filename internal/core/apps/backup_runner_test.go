@@ -140,9 +140,10 @@ func (j *runnerJobs) Create(job *jobs.Job) (*jobs.Job, error) {
 }
 func (j *runnerJobs) FindByID(string) (*jobs.Job, error)       { return nil, jobs.ErrJobNotFound }
 func (j *runnerJobs) FindByNodeID(string) ([]*jobs.Job, error) { return nil, nil }
-func (j *runnerJobs) FindPendingByNodeID(string, jobs.CommandType) ([]*jobs.Job, error) {
+func (j *runnerJobs) FindPendingByNodeID(string) ([]*jobs.Job, error) {
 	return nil, nil
 }
+func (j *runnerJobs) MarkDispatched(string, time.Time) error                    { return nil }
 func (j *runnerJobs) UpdateStatus(string, jobs.JobStatus, string, string) error { return nil }
 
 type offlineDispatcher struct{ calls int }

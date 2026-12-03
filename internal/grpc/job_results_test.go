@@ -6,16 +6,18 @@ package grpcserver
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/infra"
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
 )
 
-// fakeJobRepo holds jobs by ID and records status updates.
+// fakeJobRepo holds jobs by ID and records status updates and deliveries.
 type fakeJobRepo struct {
-	jobs    map[string]*jobs.Job
-	updated map[string]jobs.JobStatus
+	jobs       map[string]*jobs.Job
+	updated    map[string]jobs.JobStatus
+	dispatched map[string]time.Time
 }
 
 func (r *fakeJobRepo) Create(j *jobs.Job) (*jobs.Job, error) { return j, nil }
@@ -26,8 +28,20 @@ func (r *fakeJobRepo) FindByID(id string) (*jobs.Job, error) {
 	return nil, jobs.ErrJobNotFound
 }
 func (r *fakeJobRepo) FindByNodeID(string) ([]*jobs.Job, error) { return nil, nil }
-func (r *fakeJobRepo) FindPendingByNodeID(string, jobs.CommandType) ([]*jobs.Job, error) {
-	return nil, nil
+func (r *fakeJobRepo) FindPendingByNodeID(nodeID string) ([]*jobs.Job, error) {
+	var out []*jobs.Job
+	for _, j := range r.jobs {
+		if j.NodeID == nodeID && j.Status == jobs.StatusPending {
+			out = append(out, j)
+		}
+	}
+	return out, nil
+}
+func (r *fakeJobRepo) MarkDispatched(id string, at time.Time) error {
+	if r.dispatched != nil {
+		r.dispatched[id] = at
+	}
+	return nil
 }
 func (r *fakeJobRepo) UpdateStatus(id string, status jobs.JobStatus, _, _ string) error {
 	r.updated[id] = status

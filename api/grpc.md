@@ -59,8 +59,16 @@ agent                                          API
    streams from before the disconnection;
 3. re-sends a `ConfigureHealthCheckPayload` for every enabled service monitor (the agent drops its checks
    when the stream ends);
-4. re-sends pending `COMMAND_TYPE_INSTALL_APP` jobs. Other jobs created while the node was offline stay
-   pending and are not re-sent.
+4. handles the node's pending jobs (`jobs.PlanPendingOnReconnect`):
+   - jobs never delivered (`dispatched_at` empty) are sent, unless they are over 24 hours old: those fail
+     without running;
+   - jobs delivered on an earlier connection fail with "result unknown": the agent runs jobs under the
+     stream's context and sends results on it, so their result is lost, and sending them again could run
+     them twice. `COMMAND_TYPE_INSTALL_APP` jobs are the exception and are sent again (installs are
+     idempotent);
+   - jobs delivered on this connection are left alone.
+
+   Failures go through the same path as a `FAILED` result, so backups, apps and VMs follow.
 
 **While the stream is open**, the API re-checks the node's enrollment every minute and closes the stream
 with `UNAUTHENTICATED` if the node was deleted or its tokens revoked. Both sides send keepalive pings every
@@ -75,7 +83,7 @@ Only one stream per node is tracked: a new `Connect` from the same node replaces
 
 The API queues messages for a node in a buffer of 64. If the node is not connected, or the buffer is full,
 sending fails at once (`NOT_FOUND` / `UNAVAILABLE` inside the API) and the caller decides what to do: jobs
-stay pending, and REST endpoints that need a live answer report the node as unavailable (for example `503`
+stay pending until the node reconnects (a job is marked `dispatched_at` when it is queued on the stream), and REST endpoints that need a live answer report the node as unavailable (for example `503`
 in `POST /v1/log-diagnostics/collect`, or a `server-error` event in the SSE streams).
 
 ## Message flows

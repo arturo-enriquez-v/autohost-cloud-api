@@ -38,6 +38,8 @@ type Job struct {
 	CreatedAt  time.Time  `db:"created_at" json:"created_at"`
 	StartedAt  *time.Time `db:"started_at" json:"started_at"`
 	FinishedAt *time.Time `db:"finished_at" json:"finished_at"`
+	// When the job was handed to the node's agent (internal: decides what to do with it on reconnect).
+	DispatchedAt *time.Time `db:"dispatched_at" json:"-"`
 }
 
 // JobRepository defines the persistence contract for jobs.
@@ -45,7 +47,8 @@ type JobRepository interface {
 	Create(j *Job) (*Job, error)
 	FindByID(id string) (*Job, error)
 	FindByNodeID(nodeID string) ([]*Job, error)
-	FindPendingByNodeID(nodeID string, commandType CommandType) ([]*Job, error)
+	FindPendingByNodeID(nodeID string) ([]*Job, error)
+	MarkDispatched(id string, at time.Time) error
 	UpdateStatus(id string, status JobStatus, output, errMsg string) error
 }
 
@@ -83,9 +86,14 @@ func (s *JobService) DispatchWithParams(nodeID, commandName string, commandType 
 	return s.repo.Create(j)
 }
 
-// FindPendingByNodeID returns pending jobs of the given command type for re-dispatch.
-func (s *JobService) FindPendingByNodeID(nodeID string, commandType CommandType) ([]*Job, error) {
-	return s.repo.FindPendingByNodeID(nodeID, commandType)
+// FindPendingByNodeID returns a node's pending jobs, oldest first.
+func (s *JobService) FindPendingByNodeID(nodeID string) ([]*Job, error) {
+	return s.repo.FindPendingByNodeID(nodeID)
+}
+
+// MarkDispatched records that the job was handed to the node's agent at the given time.
+func (s *JobService) MarkDispatched(id string, at time.Time) error {
+	return s.repo.MarkDispatched(id, at)
 }
 
 // GetByID returns a job by its ID.

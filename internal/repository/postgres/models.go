@@ -32,6 +32,8 @@ type JobModel struct {
 	CreatedAt   time.Time      `db:"created_at"`
 	StartedAt   *time.Time     `db:"started_at"`
 	FinishedAt  *time.Time     `db:"finished_at"`
+	// Only selected by the pending-jobs query.
+	DispatchedAt *time.Time `db:"dispatched_at"`
 }
 
 // UserModel representa la estructura de la tabla users

@@ -40,9 +40,10 @@ func (r *jobRepo) Create(j *jobs.Job) (*jobs.Job, error) {
 }
 func (r *jobRepo) FindByID(string) (*jobs.Job, error)       { return nil, jobs.ErrJobNotFound }
 func (r *jobRepo) FindByNodeID(string) ([]*jobs.Job, error) { return nil, nil }
-func (r *jobRepo) FindPendingByNodeID(string, jobs.CommandType) ([]*jobs.Job, error) {
+func (r *jobRepo) FindPendingByNodeID(string) ([]*jobs.Job, error) {
 	return nil, nil
 }
+func (r *jobRepo) MarkDispatched(string, time.Time) error                    { return nil }
 func (r *jobRepo) UpdateStatus(string, jobs.JobStatus, string, string) error { return nil }
 
 type noopDispatcher struct{}

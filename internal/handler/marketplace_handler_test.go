@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
@@ -50,11 +51,12 @@ func (m *mockJobRepo) Create(j *jobs.Job) (*jobs.Job, error) {
 	m.created = append(m.created, j)
 	return j, nil
 }
-func (m *mockJobRepo) FindByID(id string) (*jobs.Job, error) { return nil, nil }
+func (m *mockJobRepo) FindByID(id string) (*jobs.Job, error)           { return nil, nil }
 func (m *mockJobRepo) FindByNodeID(nodeID string) ([]*jobs.Job, error) { return nil, nil }
-func (m *mockJobRepo) FindPendingByNodeID(nodeID string, commandType jobs.CommandType) ([]*jobs.Job, error) {
+func (m *mockJobRepo) FindPendingByNodeID(string) ([]*jobs.Job, error) {
 	return nil, nil
 }
+func (m *mockJobRepo) MarkDispatched(string, time.Time) error { return nil }
 func (m *mockJobRepo) UpdateStatus(id string, status jobs.JobStatus, output, errMsg string) error {
 	return nil
 }

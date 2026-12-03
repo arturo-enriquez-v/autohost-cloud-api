@@ -179,6 +179,7 @@ func (s *NodeAgentServer) Connect(
 		return err
 	}
 
+	connectedAt := time.Now()
 	ns := &nodeStream{send: make(chan *pb.ServerMessage, 64)}
 	s.registry.register(nodeID, ns)
 	s.markOnline(nodeID)
@@ -196,7 +197,7 @@ func (s *NodeAgentServer) Connect(
 	}()
 
 	log.Printf("[gRPC] node %s connected", nodeID)
-	s.resumeNodeState(nodeID)
+	s.resumeNodeState(nodeID, connectedAt)
 
 	// Forward queued ServerMessages to the stream.
 	sendErr := make(chan error, 1)
@@ -245,7 +246,7 @@ func (s *NodeAgentServer) Connect(
 
 // resumeNodeState restores what a (re)connected node should be doing: the agent drops all streams and
 // health-check loops when it disconnects, and may have missed jobs dispatched while it was offline.
-func (s *NodeAgentServer) resumeNodeState(nodeID string) {
+func (s *NodeAgentServer) resumeNodeState(nodeID string, connectedAt time.Time) {
 	// Re-issue StreamContainers if there are active subscribers waiting, in this process or (with Redis)
 	// behind another API instance.
 	if s.containerBroker.hasSubscribers(nodeID) ||
@@ -299,22 +300,7 @@ func (s *NodeAgentServer) resumeNodeState(nodeID string) {
 		}
 	}
 
-	// Re-dispatch pending install_app jobs so the agent receives params it may
-	// have missed while it was offline.
-	if pendingJobs, err := s.jobSvc.FindPendingByNodeID(nodeID, jobs.CommandTypeInstallApp); err != nil {
-		log.Printf("[gRPC] list pending install_app jobs for node %s: %v", nodeID, err)
-	} else {
-		for _, j := range pendingJobs {
-			if j.Params == "" {
-				continue // no params to send; skip
-			}
-			if err := s.DispatchJobWithParams(nodeID, j.ID, j.CommandName, j.CommandType, j.Params); err != nil {
-				log.Printf("[gRPC] re-dispatch pending job %s to node %s: %v", j.ID, nodeID, err)
-			} else {
-				log.Printf("[gRPC] re-dispatched pending job %s (%s) to reconnected node %s", j.ID, j.CommandName, nodeID)
-			}
-		}
-	}
+	s.resumePendingJobs(nodeID, connectedAt)
 }
 
 // ---- ReportMetrics (kept for backward compat — unary) -----------------------
@@ -577,26 +563,7 @@ func (s *NodeAgentServer) listenContainerCommands() {
 				}
 				if err := json.Unmarshal([]byte(msg.Payload), &req); err == nil {
 					log.Printf("[gRPC] received remote job dispatch for node %s (%s) via Redis -> delivering to node", targetNodeID, req.CommandName)
-					ct := pb.CommandType_COMMAND_TYPE_DEFAULT
-					switch jobs.CommandType(req.CommandType) {
-					case jobs.CommandTypeCustom:
-						ct = pb.CommandType_COMMAND_TYPE_CUSTOM
-					case jobs.CommandTypeInstallApp:
-						ct = pb.CommandType_COMMAND_TYPE_INSTALL_APP
-					case jobs.CommandTypeSwarm:
-						ct = pb.CommandType_COMMAND_TYPE_SWARM
-					}
-					serverMsg := &pb.ServerMessage{
-						Payload: &pb.ServerMessage_ExecuteJob{
-							ExecuteJob: &pb.ExecuteJobPayload{
-								JobId:       req.JobID,
-								CommandName: req.CommandName,
-								CommandType: ct,
-								Params:      req.Params,
-							},
-						},
-					}
-					if err := s.SendToNode(targetNodeID, serverMsg); err != nil {
+					if err := s.DispatchJobWithParams(targetNodeID, req.JobID, req.CommandName, jobs.CommandType(req.CommandType), req.Params); err != nil {
 						log.Printf("[gRPC] send job %s to node %s error: %v", req.JobID, targetNodeID, err)
 					}
 				}

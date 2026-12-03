@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
@@ -68,7 +69,16 @@ func (s *NodeAgentServer) DispatchJobWithParams(
 		},
 	}
 	if s.registry != nil && s.registry.isConnected(nodeID) {
-		return s.SendToNode(nodeID, msg)
+		if err := s.SendToNode(nodeID, msg); err != nil {
+			return err
+		}
+		// Only the instance holding the stream records the delivery: resumePendingJobs relies on it.
+		if s.jobSvc != nil {
+			if err := s.jobSvc.MarkDispatched(jobID, time.Now()); err != nil {
+				log.Printf("[ERROR] gRPC: mark job %s dispatched: %v", jobID, err)
+			}
+		}
+		return nil
 	}
 
 	// If running in decoupled mode (REST API), dispatch job through Redis to the gRPC instance holding the node connection
@@ -119,4 +129,34 @@ func (s *NodeAgentServer) StartNodeLogStream(nodeID, unit string, lines int32) e
 // StopNodeLogStream asks the agent to stop streaming logs.
 func (s *NodeAgentServer) StopNodeLogStream(nodeID string) error {
 	return s.logs.stopStream(nodeID)
+}
+
+// resumePendingJobs handles the jobs left pending for a node whose agent just connected (see
+// jobs.PlanPendingOnReconnect): it sends the ones never delivered and fails the ones whose result was lost
+// or that waited too long, through the same path as an agent's result so backups, apps and VMs follow.
+func (s *NodeAgentServer) resumePendingJobs(nodeID string, connectedAt time.Time) {
+	if s.jobSvc == nil {
+		return
+	}
+	pending, err := s.jobSvc.FindPendingByNodeID(nodeID)
+	if err != nil {
+		log.Printf("[ERROR] gRPC: list pending jobs for node %s: %v", nodeID, err)
+		return
+	}
+	plan := jobs.PlanPendingOnReconnect(pending, connectedAt)
+	fail := func(list []*jobs.Job, msg string) {
+		for _, j := range list {
+			log.Printf("[gRPC] failing pending job %s (%s) on node %s: %s", j.ID, j.CommandName, nodeID, msg)
+			s.handleJobResult(nodeID, &pb.JobResultPayload{JobId: j.ID, Status: pb.JobStatus_JOB_STATUS_FAILED, Error: msg})
+		}
+	}
+	fail(plan.Lost, jobs.ErrMsgResultLost)
+	fail(plan.Expired, jobs.ErrMsgExpired)
+	for _, j := range plan.Send {
+		if err := s.DispatchJobWithParams(nodeID, j.ID, j.CommandName, j.CommandType, j.Params); err != nil {
+			log.Printf("[gRPC] re-dispatch pending job %s to node %s: %v", j.ID, nodeID, err)
+		} else {
+			log.Printf("[gRPC] re-dispatched pending job %s (%s) to reconnected node %s", j.ID, j.CommandName, nodeID)
+		}
+	}
 }

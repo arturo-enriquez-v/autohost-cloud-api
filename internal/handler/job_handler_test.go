@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
@@ -177,9 +178,10 @@ func (r *jobRepo) FindByID(id string) (*jobs.Job, error) {
 	return r.job, nil
 }
 func (r *jobRepo) FindByNodeID(string) ([]*jobs.Job, error) { return []*jobs.Job{r.job}, nil }
-func (r *jobRepo) FindPendingByNodeID(string, jobs.CommandType) ([]*jobs.Job, error) {
+func (r *jobRepo) FindPendingByNodeID(string) ([]*jobs.Job, error) {
 	return nil, nil
 }
+func (r *jobRepo) MarkDispatched(string, time.Time) error                    { return nil }
 func (r *jobRepo) UpdateStatus(string, jobs.JobStatus, string, string) error { return nil }
 
 // Jobs are serialized in snake_case and never expose params, which may hold secrets such as
