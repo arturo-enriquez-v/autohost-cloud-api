@@ -10,6 +10,8 @@ type AlertFilter struct {
 	NodeID string     // if non-empty, only events for this node
 	From   *time.Time // if non-nil, events at or after this time
 	To     *time.Time // if non-nil, events at or before this time
+	// Nodes whose events are listed besides the ones addressed to the user (nodes shared with them).
+	VisibleNodeIDs []string
 }
 
 // AlertEventType identifies what triggered the alert.

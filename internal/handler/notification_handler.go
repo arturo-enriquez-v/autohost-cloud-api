@@ -8,12 +8,19 @@ import (
 	"net/http"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
+	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/go-chi/chi/v5"
 )
 
 type NotificationHandler struct {
-	repo identity.NotificationMarkerRepository
+	repo   identity.NotificationMarkerRepository
+	access alertAccess
+}
+
+// SetAlertAccess lets members of shared nodes see those nodes' alerts in the summary.
+func (h *NotificationHandler) SetAlertAccess(rbac *identity.RBACService, nodes *node.NodeService) {
+	h.access = alertAccess{rbac: rbac, nodes: nodes}
 }
 
 func NewNotificationHandler(repo identity.NotificationMarkerRepository) *NotificationHandler {
@@ -35,7 +42,7 @@ func (h *NotificationHandler) GetSummary(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	summary, err := h.repo.GetSummary(r.Context(), claims.UserID)
+	summary, err := h.repo.GetSummary(r.Context(), claims.UserID, h.access.visibleNodeIDs(r.Context(), claims.UserID))
 	if err != nil {
 		http.Error(w, `{"error":"failed to get notifications summary"}`, http.StatusInternalServerError)
 		return

@@ -5746,7 +5746,9 @@ paths:
       summary: Get unread counts and recent items
       description: |
         Counts alert events and external logs created after the last acknowledgment (or after the user signed
-        up, if they never acknowledged). The recent lists hold the latest 10 of each, read or not.
+        up, if they never acknowledged). The recent lists hold the latest 10 of each, read or not. Alerts are
+        the same ones `listAlertEvents` returns: the caller's and those of nodes where they have
+        `alerts:read`.
       responses:
         "200":
           description: The summary.
@@ -6015,8 +6017,9 @@ paths:
       operationId: listAlertEvents
       summary: List fired alerts
       description: |
-        Alerts fired on nodes the caller owns, newest first, with the total for pagination. Alerts of nodes
-        shared with the caller through permissions are not included.
+        Alerts addressed to the caller (their nodes, their scheduled backups) and alerts of the nodes where
+        they have `alerts:read` (shared nodes; every node for admins), newest first, with the total for
+        pagination.
       parameters:
         - name: limit
           in: query

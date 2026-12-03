@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/go-chi/chi/v5"
@@ -17,6 +18,12 @@ import (
 // AlertEventHandler serves the persisted alert history.
 type AlertEventHandler struct {
 	service *node.AlertEventService
+	access  alertAccess
+}
+
+// SetAlertAccess lets members of shared nodes see those nodes' alerts.
+func (h *AlertEventHandler) SetAlertAccess(rbac *identity.RBACService, nodes *node.NodeService) {
+	h.access = alertAccess{rbac: rbac, nodes: nodes}
 }
 
 func NewAlertEventHandler(service *node.AlertEventService) *AlertEventHandler {
@@ -78,6 +85,7 @@ func (h *AlertEventHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	filter.VisibleNodeIDs = h.access.visibleNodeIDs(r.Context(), claims.UserID)
 	events, total, err := h.service.ListFiltered(claims.UserID, filter, limit, offset)
 	if err != nil {
 		http.Error(w, "could not fetch alert events", http.StatusInternalServerError)

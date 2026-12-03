@@ -11,6 +11,7 @@ import (
 
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 )
 
 type NotificationMarkerRepo struct {
@@ -21,7 +22,8 @@ func NewNotificationMarkerRepository(db *sqlx.DB) *NotificationMarkerRepo {
 	return &NotificationMarkerRepo{db: db}
 }
 
-func (r *NotificationMarkerRepo) GetSummary(ctx context.Context, userID string) (*identity.NotificationSummary, error) {
+func (r *NotificationMarkerRepo) GetSummary(ctx context.Context, userID string, alertNodeIDs []string) (*identity.NotificationSummary, error) {
+	nodeIDs := pq.Array(alertNodeIDs)
 	// 1. Get marker timestamps or fallback to user created_at
 	var markers struct {
 		LastSeenAlerts time.Time `db:"last_seen_alerts"`
@@ -51,9 +53,9 @@ func (r *NotificationMarkerRepo) GetSummary(ctx context.Context, userID string) 
 	alertsCountQuery := `
 		SELECT COUNT(*)
 		FROM alert_events
-		WHERE user_id = $1 AND created_at > $2
+		WHERE (user_id = $1 OR node_id = ANY($3::uuid[])) AND created_at > $2
 	`
-	if err := r.db.GetContext(ctx, &unreadAlerts, alertsCountQuery, userID, markers.LastSeenAlerts); err != nil {
+	if err := r.db.GetContext(ctx, &unreadAlerts, alertsCountQuery, userID, markers.LastSeenAlerts, nodeIDs); err != nil {
 		return nil, fmt.Errorf("count unread alerts: %w", err)
 	}
 
@@ -88,11 +90,11 @@ func (r *NotificationMarkerRepo) GetSummary(ctx context.Context, userID string) 
 			a.created_at
 		FROM alert_events a
 		LEFT JOIN nodes n ON n.id = a.node_id
-		WHERE a.user_id = $1
+		WHERE a.user_id = $1 OR a.node_id = ANY($2::uuid[])
 		ORDER BY a.created_at DESC
 		LIMIT 10
 	`
-	if err := r.db.SelectContext(ctx, &alertRows, recentAlertsQuery, userID); err != nil {
+	if err := r.db.SelectContext(ctx, &alertRows, recentAlertsQuery, userID, nodeIDs); err != nil {
 		return nil, fmt.Errorf("select recent alerts: %w", err)
 	}
 

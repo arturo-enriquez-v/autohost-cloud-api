@@ -111,6 +111,12 @@ func NewRouter(p RouterParams) *chi.Mux {
 		if p.NodeAlertHandler != nil {
 			p.NodeAlertHandler.SetRBACService(p.RBACService)
 		}
+		if p.AlertEventHandler != nil {
+			p.AlertEventHandler.SetAlertAccess(p.RBACService, p.NodeService)
+		}
+		if p.NotificationHandler != nil {
+			p.NotificationHandler.SetAlertAccess(p.RBACService, p.NodeService)
+		}
 		if p.ScheduledTaskHandler != nil {
 			p.ScheduledTaskHandler.SetRBACService(p.RBACService, p.NodeService)
 		}
