@@ -55,6 +55,9 @@ type sseLogEntry struct {
 	Message     string `json:"message"`
 }
 
+// maxLogStreamLines caps the journal lines the agent sends before following the log.
+const maxLogStreamLines = 5000
+
 func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
@@ -76,12 +79,12 @@ func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Optional query params.
+	// Optional query params. lines is capped so a huge value cannot make the agent send the whole journal.
 	unit := r.URL.Query().Get("unit") // e.g. "autohost-agent" or "" = all
 	lines := int32(100)
 	if lq := r.URL.Query().Get("lines"); lq != "" {
 		if n, err := strconv.Atoi(lq); err == nil && n >= 0 {
-			lines = int32(n)
+			lines = int32(min(n, maxLogStreamLines))
 		}
 	}
 

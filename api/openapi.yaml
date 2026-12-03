@@ -2210,10 +2210,11 @@ paths:
             examples: [autohost-agent]
         - name: lines
           in: query
-          description: Number of past entries to send first.
+          description: Number of past entries to send first. Larger values are capped at 5000.
           schema:
             type: integer
             minimum: 0
+            maximum: 5000
             default: 100
       responses:
         "200":
