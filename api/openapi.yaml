@@ -7261,7 +7261,7 @@ paths:
       tags: [Reports]
       operationId: setReportSettings
       summary: Set the caller's daily report settings
-      description: '`hour_utc` outside 0–23 is stored as 8.'
+      description: '`hour_utc` must be between 0 and 23 (400 otherwise).'
       requestBody:
         required: true
         content:
@@ -7289,7 +7289,7 @@ paths:
       summary: Send the node status report now
       description: |
         Builds the last 24 hours' report for the caller's nodes and queues it for delivery. The response
-        summarizes what was queued.
+        summarizes what was queued. Reports go through a Redis queue: without Redis the API answers 503.
       responses:
         "200":
           description: Report queued.
@@ -7315,6 +7315,12 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/InternalErrorJSON"
+        "503":
+          description: The API has no Redis queue to deliver reports.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
   securitySchemes:
