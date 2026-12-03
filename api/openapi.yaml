@@ -5462,13 +5462,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
-          description: The diagnostic does not exist or is not yours (also returned for other errors).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              example:
-                error: diagnostic not found
+          $ref: "#/components/responses/LogDiagnosticNotFound"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
     delete:
       tags: [Log diagnostics]
       operationId: deleteLogDiagnostic
@@ -5476,10 +5472,12 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessTrue"
-        "400":
-          $ref: "#/components/responses/LogDiagnosticBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/LogDiagnosticNotFound"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/log-diagnostics/{id}/approve:
     parameters:
@@ -5492,10 +5490,14 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessTrue"
-        "400":
-          $ref: "#/components/responses/LogDiagnosticBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/LogDiagnosticNotFound"
+        "409":
+          $ref: "#/components/responses/LogDiagnosticNotInPreview"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/log-diagnostics/{id}/reject:
     parameters:
@@ -5508,10 +5510,14 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessTrue"
-        "400":
-          $ref: "#/components/responses/LogDiagnosticBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/LogDiagnosticNotFound"
+        "409":
+          $ref: "#/components/responses/LogDiagnosticNotInPreview"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/webhooks/github:
     post:
@@ -7899,16 +7905,22 @@ components:
           schema:
             type: string
             examples: ['{"error":"could not fetch external logs"}']
-    LogDiagnosticBadRequest:
-      description: |
-        The diagnostic does not exist, is not yours or is not in the right status (also returned for other
-        errors).
+    LogDiagnosticNotFound:
+      description: The diagnostic does not exist or is not yours.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
           example:
-            error: no preview diagnostic found to approve
+            error: diagnostic not found
+    LogDiagnosticNotInPreview:
+      description: The diagnostic is not in `preview` (still pending, or already approved or rejected).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: diagnostic is not awaiting review
     TelegramBotBadRequest:
       description: Malformed JSON, or `name`, `bot_token` or `chat_id` missing.
       content:

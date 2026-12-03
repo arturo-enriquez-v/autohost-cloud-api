@@ -49,8 +49,8 @@ func (r *LogDiagnosticRepository) GetByID(ctx context.Context, userID, id string
 
 	err := r.db.GetContext(ctx, &d, query, id, userID)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("diagnostic not found")
+		if err == sql.ErrNoRows || isInvalidUUID(err) {
+			return nil, node.ErrDiagnosticNotFound
 		}
 		return nil, fmt.Errorf("failed to get log diagnostic: %w", err)
 	}
@@ -105,13 +105,12 @@ func (r *LogDiagnosticRepository) Approve(ctx context.Context, userID, id string
 
 	result, err := r.db.ExecContext(ctx, query, time.Now().UTC(), id, userID)
 	if err != nil {
+		if isInvalidUUID(err) {
+			return node.ErrDiagnosticNotFound
+		}
 		return fmt.Errorf("failed to approve diagnostic: %w", err)
 	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return fmt.Errorf("no preview diagnostic found to approve")
-	}
-	return nil
+	return r.previewTransitionResult(ctx, result, userID, id)
 }
 
 func (r *LogDiagnosticRepository) Reject(ctx context.Context, userID, id string) error {
@@ -122,13 +121,29 @@ func (r *LogDiagnosticRepository) Reject(ctx context.Context, userID, id string)
 
 	result, err := r.db.ExecContext(ctx, query, id, userID)
 	if err != nil {
+		if isInvalidUUID(err) {
+			return node.ErrDiagnosticNotFound
+		}
 		return fmt.Errorf("failed to reject diagnostic: %w", err)
 	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return fmt.Errorf("no preview diagnostic found to reject")
+	return r.previewTransitionResult(ctx, result, userID, id)
+}
+
+// previewTransitionResult explains an approve/reject that changed no row: the diagnostic does not exist
+// (for this user) or is not in preview.
+func (r *LogDiagnosticRepository) previewTransitionResult(ctx context.Context, result sql.Result, userID, id string) error {
+	if rows, _ := result.RowsAffected(); rows > 0 {
+		return nil
 	}
-	return nil
+	var exists bool
+	if err := r.db.GetContext(ctx, &exists,
+		`SELECT EXISTS (SELECT 1 FROM log_diagnostics WHERE id = $1 AND user_id = $2)`, id, userID); err != nil {
+		return fmt.Errorf("failed to check diagnostic: %w", err)
+	}
+	if !exists {
+		return node.ErrDiagnosticNotFound
+	}
+	return node.ErrDiagnosticNotPreview
 }
 
 func (r *LogDiagnosticRepository) List(ctx context.Context, userID string, filter node.ListFilter, limit, offset int) ([]*node.LogDiagnostic, int, error) {
@@ -186,11 +201,14 @@ func (r *LogDiagnosticRepository) Delete(ctx context.Context, userID, id string)
 	query := `DELETE FROM log_diagnostics WHERE id = $1 AND user_id = $2`
 	result, err := r.db.ExecContext(ctx, query, id, userID)
 	if err != nil {
+		if isInvalidUUID(err) {
+			return node.ErrDiagnosticNotFound
+		}
 		return fmt.Errorf("failed to delete diagnostic: %w", err)
 	}
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
-		return fmt.Errorf("diagnostic not found")
+		return node.ErrDiagnosticNotFound
 	}
 	return nil
 }

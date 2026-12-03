@@ -145,17 +145,24 @@ func NewLogDiagnosticService(repo LogDiagnosticRepository, aiAnalyzer *platform.
 	return &LogDiagnosticService{repo: repo, aiAnalyzer: analyzer}
 }
 
+// Errors of the diagnostic operations, for the HTTP layer to map.
+var (
+	ErrDiagnosticNotFound   = errors.New("diagnostic not found")
+	ErrDiagnosticNotPreview = errors.New("diagnostic is not awaiting review")
+	ErrInvalidCollection    = errors.New("invalid collection request")
+)
+
 // RequestCollection creates a pending diagnostic record and returns the
 // request ID that should be sent to the agent via gRPC.
 func (s *LogDiagnosticService) RequestCollection(ctx context.Context, userID string, req CollectRequest) (*LogDiagnostic, error) {
 	if strings.TrimSpace(req.NodeID) == "" {
-		return nil, errors.New("node_id is required")
+		return nil, fmt.Errorf("%w: node_id is required", ErrInvalidCollection)
 	}
 	if len(req.Sources) == 0 && !req.IncludeContainers {
-		return nil, errors.New("at least one source or include_containers must be specified")
+		return nil, fmt.Errorf("%w: at least one source or include_containers must be specified", ErrInvalidCollection)
 	}
 	if len(req.Sources) > 5 {
-		return nil, errors.New("maximum 5 sources per collection request")
+		return nil, fmt.Errorf("%w: maximum 5 sources per collection request", ErrInvalidCollection)
 	}
 
 	requestID := uuid.New().String()

@@ -5,8 +5,11 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
@@ -89,7 +92,7 @@ func (h *LogDiagnosticHandler) Collect(w http.ResponseWriter, r *http.Request) {
 	// Create the pending diagnostic record.
 	diagnostic, err := h.service.RequestCollection(r.Context(), claims.UserID, req)
 	if err != nil {
-		response.RespondError(w, http.StatusBadRequest, err.Error())
+		writeDiagnosticError(w, "request collection", err)
 		return
 	}
 
@@ -105,7 +108,8 @@ func (h *LogDiagnosticHandler) Collect(w http.ResponseWriter, r *http.Request) {
 		linesPerSource,
 		req.IncludeContainers,
 	); err != nil {
-		response.RespondError(w, http.StatusInternalServerError, "failed to send collection command to agent: "+err.Error())
+		log.Printf("[ERROR] log diagnostics: send collection %s to node %s: %v", diagnostic.RequestID, req.NodeID, err)
+		response.RespondError(w, http.StatusInternalServerError, "failed to send collection command to agent")
 		return
 	}
 
@@ -150,6 +154,7 @@ func (h *LogDiagnosticHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	diagnostics, total, err := h.service.List(r.Context(), claims.UserID, filter, limit, offset)
 	if err != nil {
+		log.Printf("[ERROR] log diagnostics: list for user %s: %v", claims.UserID, err)
 		response.RespondError(w, http.StatusInternalServerError, "could not fetch diagnostics")
 		return
 	}
@@ -171,7 +176,7 @@ func (h *LogDiagnosticHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	diagnostic, err := h.service.GetByID(r.Context(), claims.UserID, id)
 	if err != nil {
-		response.RespondError(w, http.StatusNotFound, err.Error())
+		writeDiagnosticError(w, "get", err)
 		return
 	}
 
@@ -190,7 +195,7 @@ func (h *LogDiagnosticHandler) Approve(w http.ResponseWriter, r *http.Request) {
 
 	id := chi.URLParam(r, "id")
 	if err := h.service.Approve(r.Context(), claims.UserID, id); err != nil {
-		response.RespondError(w, http.StatusBadRequest, err.Error())
+		writeDiagnosticError(w, "approve", err)
 		return
 	}
 
@@ -207,7 +212,7 @@ func (h *LogDiagnosticHandler) Reject(w http.ResponseWriter, r *http.Request) {
 
 	id := chi.URLParam(r, "id")
 	if err := h.service.Reject(r.Context(), claims.UserID, id); err != nil {
-		response.RespondError(w, http.StatusBadRequest, err.Error())
+		writeDiagnosticError(w, "reject", err)
 		return
 	}
 
@@ -224,9 +229,25 @@ func (h *LogDiagnosticHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	id := chi.URLParam(r, "id")
 	if err := h.service.Delete(r.Context(), claims.UserID, id); err != nil {
-		response.RespondError(w, http.StatusBadRequest, err.Error())
+		writeDiagnosticError(w, "delete", err)
 		return
 	}
 
 	response.RespondJSON(w, http.StatusOK, map[string]bool{"success": true})
+}
+
+// writeDiagnosticError maps the diagnostic service's errors to HTTP: unknown diagnostics are 404, approving
+// or rejecting one that is not in preview is 409, invalid requests 400; anything else is logged and 500.
+func writeDiagnosticError(w http.ResponseWriter, op string, err error) {
+	switch {
+	case errors.Is(err, node.ErrDiagnosticNotFound):
+		response.RespondError(w, http.StatusNotFound, "diagnostic not found")
+	case errors.Is(err, node.ErrDiagnosticNotPreview):
+		response.RespondError(w, http.StatusConflict, "diagnostic is not awaiting review")
+	case errors.Is(err, node.ErrInvalidCollection):
+		response.RespondError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), node.ErrInvalidCollection.Error()+": "))
+	default:
+		log.Printf("[ERROR] log diagnostics: %s: %v", op, err)
+		response.RespondError(w, http.StatusInternalServerError, "could not process the diagnostic")
+	}
 }
