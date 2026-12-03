@@ -20,8 +20,7 @@ func NewNetworkStatRepository(db *sqlx.DB) *NetworkStatRepo {
 	return &NetworkStatRepo{DB: db}
 }
 
-// Upsert inserts a new snapshot. The table retains history; the handler
-// exposes only the most-recent row via GetLatest.
+// Upsert stores the node's latest snapshot, replacing the previous one (one row per node).
 func (r *NetworkStatRepo) Upsert(ctx context.Context, s *network.NodeNetworkStats) error {
 	ifacesJSON, err := json.Marshal(s.Interfaces)
 	if err != nil {
@@ -48,6 +47,14 @@ func (r *NetworkStatRepo) Upsert(ctx context.Context, s *network.NodeNetworkStat
 		INSERT INTO node_network_stats
 		    (node_id, rx_bytes, tx_bytes, rx_dropped, tx_dropped, rx_errors, tx_errors, rps, interfaces, ports, peers, connections, requests)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		ON CONFLICT (node_id) DO UPDATE SET
+		    collected_at = now(),
+		    rx_bytes = EXCLUDED.rx_bytes, tx_bytes = EXCLUDED.tx_bytes,
+		    rx_dropped = EXCLUDED.rx_dropped, tx_dropped = EXCLUDED.tx_dropped,
+		    rx_errors = EXCLUDED.rx_errors, tx_errors = EXCLUDED.tx_errors,
+		    rps = EXCLUDED.rps,
+		    interfaces = EXCLUDED.interfaces, ports = EXCLUDED.ports, peers = EXCLUDED.peers,
+		    connections = EXCLUDED.connections, requests = EXCLUDED.requests
 	`,
 		s.NodeID,
 		s.RxBytes, s.TxBytes,
