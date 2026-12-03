@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
@@ -452,6 +453,15 @@ func (s *ClusterManager) DeleteService(ctx context.Context, serviceID string) er
 // ConfigureAutoscaling saves or updates the autoscaling policy for a service.
 func (s *ClusterManager) ConfigureAutoscaling(ctx context.Context, serviceID string, policy *AutoscalePolicy) (*AutoscalePolicy, error) {
 	policy.ClusterServiceID = serviceID
+	// The autoscaler reads "ram" as memory and anything else as CPU: reject typos instead of silently
+	// scaling on CPU.
+	switch policy.MetricType = strings.ToLower(strings.TrimSpace(policy.MetricType)); policy.MetricType {
+	case "":
+		policy.MetricType = "cpu"
+	case "cpu", "ram":
+	default:
+		return nil, fmt.Errorf("%w: metric_type must be cpu or ram", ErrInvalidClusterData)
+	}
 	if policy.MinReplicas < 1 {
 		policy.MinReplicas = 1
 	}

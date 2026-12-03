@@ -3868,7 +3868,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AutoscalePolicy"
         "400":
-          description: Malformed JSON.
+          description: Malformed JSON, or a `metric_type` other than `cpu` or `ram`.
           content:
             text/plain:
               schema:
