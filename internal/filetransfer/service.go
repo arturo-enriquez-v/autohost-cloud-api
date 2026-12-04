@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -61,11 +62,52 @@ func (e *OpError) Unwrap() error { return e.Err }
 
 func opErr(kind Kind, err error) error  { return &OpError{Kind: kind, Msg: err.Error(), Err: err} }
 func opMsg(kind Kind, msg string) error { return &OpError{Kind: kind, Msg: msg} }
+
+// agentErr wraps an error of a file operation on a remote node. The agent's message is shown to the user,
+// so host paths are trimmed and the cases the user can fix get their own kind instead of a 502.
 func agentErr(prefix string, err error) error {
-	if prefix == "" {
-		return opErr(KindAgent, err)
+	msg := hideAgentSharedDir(err.Error())
+	if prefix != "" {
+		msg = prefix + ": " + msg
 	}
-	return &OpError{Kind: KindAgent, Msg: prefix + ": " + err.Error(), Err: err}
+	return &OpError{Kind: agentErrKind(err), Msg: msg, Err: err}
+}
+
+// agentErrKind classifies an agent's file operation error by its message (they arrive as plain strings).
+func agentErrKind(err error) Kind {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return KindAgentTimeout
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "no such file or directory"):
+		return KindNotFound
+	case strings.Contains(msg, "destination already exists"), strings.Contains(msg, "file exists"),
+		strings.Contains(msg, "directory not empty"):
+		return KindConflict
+	case strings.HasPrefix(msg, "invalid path"), strings.HasPrefix(msg, "invalid destination path"),
+		strings.HasPrefix(msg, "cannot delete root"), strings.HasPrefix(msg, "cannot rename root"),
+		strings.HasPrefix(msg, "cannot transfer a directory"):
+		return KindInvalid
+	}
+	return KindAgent
+}
+
+// agentSharedDirRe matches a host path up to the agent's shared folder, which install.sh always places at
+// <storage dir>/shared.
+var agentSharedDirRe = regexp.MustCompile(`(^|[\s"'(])/[^\s:"'()]*/shared(/|[\s:"')]|$)`)
+
+// hideAgentSharedDir rewrites the host paths that older agents put in their errors as paths inside the
+// shared folder. Agents since the release after 1.15 already send them that way.
+// TODO: remove once no agent older than that release is connected.
+func hideAgentSharedDir(msg string) string {
+	return agentSharedDirRe.ReplaceAllStringFunc(msg, func(m string) string {
+		sub := agentSharedDirRe.FindStringSubmatch(m)
+		if sub[2] == "/" {
+			return sub[1] + "/"
+		}
+		return sub[1] + "/" + sub[2]
+	})
 }
 
 // KindOf returns the error's Kind (KindInternal for foreign errors).

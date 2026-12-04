@@ -2300,6 +2300,8 @@ paths:
           $ref: "#/components/responses/FileError"
         "502":
           $ref: "#/components/responses/FileAgentError"
+        "504":
+          $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/mkdir:
     parameters:
@@ -2340,7 +2342,11 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/FileError"
         "502":
+          $ref: "#/components/responses/FileAgentError"
+        "504":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/rename:
@@ -2391,6 +2397,8 @@ paths:
         "409":
           $ref: "#/components/responses/FileError"
         "502":
+          $ref: "#/components/responses/FileAgentError"
+        "504":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/upload:

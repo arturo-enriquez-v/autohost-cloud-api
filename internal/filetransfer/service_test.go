@@ -260,9 +260,9 @@ func TestTransferBetweenNodes(t *testing.T) {
 		t.Fatal("file not delivered to the remote node")
 	}
 
-	if _, _, err := svc.Transfer(ctx, "http://master:8080", remote, "/missing", master, "/x"); KindOf(err) != KindAgent ||
+	if _, _, err := svc.Transfer(ctx, "http://master:8080", remote, "/missing", master, "/x"); KindOf(err) != KindNotFound ||
 		!strings.HasPrefix(err.Error(), "pull from source node failed") {
-		t.Fatalf("missing remote source: expected agent error, got %v", err)
+		t.Fatalf("missing remote source: expected a not found error, got %v", err)
 	}
 	staged, _ := os.ReadDir(filepath.Join(os.Getenv("AUTOHOST_STORAGE_DIR"), "transfers"))
 	if len(staged) != 0 {
@@ -330,5 +330,39 @@ func TestCopyLocalFile(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "payload" {
 		t.Fatalf("got %q", b)
+	}
+}
+
+func TestHideAgentSharedDir(t *testing.T) {
+	cases := map[string]string{
+		"rename failed: rename /var/lib/autohost/shared/docs/a.txt /var/lib/autohost/shared/b.txt: no such file or directory": "rename failed: rename /docs/a.txt /b.txt: no such file or directory",
+		"failed to initialize shared directory: mkdir /data/autohost/shared: permission denied":                               "failed to initialize shared directory: mkdir /: permission denied",
+		"delete failed: unlinkat /var/lib/autohost/shared/x: directory not empty":                                             "delete failed: unlinkat /x: directory not empty",
+		// already relative (current agents) or unrelated: unchanged
+		"rename failed: rename /docs/a.txt /b.txt: file exists":    "rename failed: rename /docs/a.txt /b.txt: file exists",
+		"transfer upload returned HTTP 500: http://api/x/shared/y": "transfer upload returned HTTP 500: http://api/x/shared/y",
+	}
+	for in, want := range cases {
+		if got := hideAgentSharedDir(in); got != want {
+			t.Errorf("hideAgentSharedDir(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+func TestAgentErrKind(t *testing.T) {
+	cases := map[string]Kind{
+		"rename failed: rename /a /b: no such file or directory": KindNotFound,
+		"destination already exists":                             KindConflict,
+		"invalid path outside shared directory":                  KindInvalid,
+		"cannot delete root shared directory":                    KindInvalid,
+		"mkdir failed: mkdir /a: permission denied":              KindAgent,
+	}
+	for msg, want := range cases {
+		if got := KindOf(agentErr("", errors.New(msg))); got != want {
+			t.Errorf("%q: kind %v, want %v", msg, got, want)
+		}
+	}
+	if got := KindOf(agentErr("", context.DeadlineExceeded)); got != KindAgentTimeout {
+		t.Errorf("deadline: kind %v, want KindAgentTimeout", got)
 	}
 }
