@@ -23,6 +23,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
 	"github.com/arturo/autohost-cloud-api/internal/core/network"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
+	"github.com/arturo/autohost-cloud-api/internal/events"
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
 )
@@ -47,6 +48,7 @@ type NodeAgentServer struct {
 	logDiagnosticSvc   *node.LogDiagnosticService
 	networkStatSvc     *network.NetworkStatService
 	vmRepo             infra.VMRepository
+	events             *events.Bus // change notifications for the panel's event stream; nil drops them
 
 	registry        *streamRegistry
 	logs            *logBroker
@@ -89,6 +91,7 @@ func NewNodeAgentServer(
 	networkStatSvc *network.NetworkStatService,
 	redis *redis.Client,
 	vmRepo infra.VMRepository,
+	eventBus *events.Bus,
 ) *NodeAgentServer {
 	reg := newStreamRegistry()
 	s := &NodeAgentServer{
@@ -110,6 +113,7 @@ func NewNodeAgentServer(
 		networkStatSvc:      networkStatSvc,
 		redis:               redis,
 		vmRepo:              vmRepo,
+		events:              eventBus,
 		networkStatsPending: make(map[string]chan *networkStatsResponse),
 		fileOpsPending:      make(map[string]chan *pb.FileOperationResponsePayload),
 		metricBroker:        newMetricBroker(),
@@ -183,6 +187,7 @@ func (s *NodeAgentServer) Connect(
 	ns := &nodeStream{send: make(chan *pb.ServerMessage, 64)}
 	s.registry.register(nodeID, ns)
 	s.markOnline(nodeID)
+	s.publishNodeStatus(nodeID, "online")
 	defer func() {
 		s.registry.unregister(nodeID, ns)
 		close(ns.send)
@@ -193,6 +198,11 @@ func (s *NodeAgentServer) Connect(
 			_ = s.redis.Del(context.Background(), fmt.Sprintf("nodes:%s:online", nodeID)).Err()
 		}
 		log.Printf("[gRPC] node %s disconnected", nodeID)
+		// Another stream may already have replaced this one (a quick reconnect): only report offline when
+		// none is left.
+		if !s.IsNodeConnected(nodeID) {
+			s.publishNodeStatus(nodeID, "offline")
+		}
 		go s.sendOfflineAlert(nodeID)
 	}()
 

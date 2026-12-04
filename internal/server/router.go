@@ -57,6 +57,7 @@ type RouterParams struct {
 	LogDiagnosticHandler  *handler.LogDiagnosticHandler
 	ClusterHandler        *handler.ClusterHandler
 	NotificationHandler   *handler.NotificationHandler
+	EventsHandler         *handler.EventsHandler `optional:"true"`
 	HypervisorHandler     *handler.HypervisorHandler
 	VMHandler             *handler.VMHandler
 	NodeTerminalHandler     *handler.NodeTerminalHandler
@@ -248,6 +249,9 @@ func NewRouter(p RouterParams) *chi.Mux {
 		r.Mount("/log-diagnostics", p.LogDiagnosticHandler.Routes())
 		r.Mount("/clusters", p.ClusterHandler.Routes())
 		r.Mount("/notifications", p.NotificationHandler.Routes())
+		if p.EventsHandler != nil {
+			r.Mount("/events", p.EventsHandler.Routes())
+		}
 		r.Mount("/hypervisors", p.HypervisorHandler.Routes())
 		r.Mount("/vms", p.VMHandler.VMRoutes())
 		r.Mount("/node-vms", p.VMHandler.NodeVMRoutes())

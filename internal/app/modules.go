@@ -18,6 +18,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/network"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/dispatcher"
+	"github.com/arturo/autohost-cloud-api/internal/events"
 	"github.com/arturo/autohost-cloud-api/internal/filetransfer"
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	"github.com/arturo/autohost-cloud-api/internal/handler"
@@ -151,6 +152,7 @@ var HandlerModule = fx.Provide(
 	handler.NewPublicShareHandler,
 	handler.NewConnectorHandler,
 	handler.NewAssistantHandler,
+	handler.NewEventsHandler,
 )
 
 var InfraModule = fx.Provide(
@@ -158,6 +160,7 @@ var InfraModule = fx.Provide(
 	grpcserver.NewNodeAgentServer,
 	filetransfer.NewService,
 	provideOptionalRedisClient,
+	events.NewBus,
 	platform.NewGeminiClient,
 	headscale.NewClient,
 	// NodeAgentServer also satisfies ParamDispatcher (used by CaddyRoute and Marketplace handlers).

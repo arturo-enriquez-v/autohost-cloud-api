@@ -5,11 +5,13 @@ package grpcserver
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/infra"
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
+	"github.com/arturo/autohost-cloud-api/internal/events"
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
 )
 
@@ -197,5 +199,27 @@ func TestHandleJobResult_SyncsVMs(t *testing.T) {
 				t.Errorf("vm = {status %q, error %q}, want {status %q, error %q}", got.Status, got.ErrorMessage, tt.wantStatus, tt.wantErrMsg)
 			}
 		})
+	}
+}
+
+// A job result reaches the panel's event stream, without its output or error.
+func TestHandleJobResult_PublishesEvent(t *testing.T) {
+	s, _, _ := newJobResultServer(&jobs.Job{ID: "job-1", NodeID: "node-a", CommandName: "marketplace.install", CommandType: jobs.CommandTypeInstallApp})
+	s.events = events.NewBus(nil)
+	ch, cancel := s.events.Subscribe(context.Background())
+	defer cancel()
+
+	s.handleJobResult("node-a", result("job-1", pb.JobStatus_JOB_STATUS_FAILED, "secret details"))
+
+	select {
+	case e := <-ch:
+		want := events.Event{Type: events.TypeJobUpdated, NodeID: "node-a", Data: map[string]any{
+			"job_id": "job-1", "status": "failed", "command_type": "install_app",
+		}}
+		if !reflect.DeepEqual(e, want) {
+			t.Errorf("event = %+v, want %+v", e, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no event published")
 	}
 }

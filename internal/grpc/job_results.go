@@ -13,6 +13,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
 	"github.com/arturo/autohost-cloud-api/internal/core/infra"
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
+	"github.com/arturo/autohost-cloud-api/internal/events"
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
 )
@@ -44,6 +45,9 @@ func (s *NodeAgentServer) handleJobResult(nodeID string, r *pb.JobResultPayload)
 	}
 	s.publish(fmt.Sprintf("nodes:%s:jobs:result", nodeID), result)
 	s.publish(fmt.Sprintf("jobs:%s:result", r.GetJobId()), result)
+	s.events.Publish(events.Event{Type: events.TypeJobUpdated, NodeID: nodeID, Data: map[string]any{
+		"job_id": r.GetJobId(), "status": string(jobStatus), "command_type": string(job.CommandType),
+	}})
 
 	succeeded := jobStatus == jobs.StatusCompleted
 	s.syncBackupRecord(nodeID, r, succeeded)

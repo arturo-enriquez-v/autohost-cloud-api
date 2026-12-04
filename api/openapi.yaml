@@ -5728,6 +5728,49 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+  /v1/events:
+    get:
+      tags: [Notifications]
+      operationId: streamEvents
+      summary: Stream changes on the caller's nodes
+      description: |
+        Server-sent events about the nodes where the caller has `node:read` (every node for global admins),
+        so a client can reload what changed instead of polling. The first message is `ready`. Then:
+
+        - `node.status`: a node's agent connected or disconnected (`data.status` is `online` or `offline`).
+        - `job.updated`: a job got its result (`data.job_id`, `data.status`, `data.command_type`); fetch the
+          job for its output.
+
+        Each message's `data` is the event as JSON (`type`, `node_id`, `data`). Delivery is best effort: on
+        reconnect, reload the state instead of replaying missed events. Nodes enrolled or shared after the
+        stream opened are picked up with their first event or within a minute.
+      responses:
+        "200":
+          description: "Event stream. It stays open until the client disconnects; a `: ping` comment is sent every 30 seconds."
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                event: ready
+                data: {}
+
+                event: node.status
+                data: {"type":"node.status","node_id":"6f1c2d3e-0000-4000-8000-000000000001","data":{"status":"online"}}
+
+                event: job.updated
+                data: {"type":"job.updated","node_id":"6f1c2d3e-0000-4000-8000-000000000001","data":{"job_id":"0b7e5a1c-0000-4000-8000-000000000002","status":"completed","command_type":"install_app"}}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
+        "503":
+          description: The event stream is not configured on this server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /v1/notifications/summary:
     get:
       tags: [Notifications]

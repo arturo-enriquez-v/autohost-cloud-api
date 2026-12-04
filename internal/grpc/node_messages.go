@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
+	"github.com/arturo/autohost-cloud-api/internal/events"
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
 )
 
@@ -54,6 +55,11 @@ func (s *NodeAgentServer) markOnline(nodeID string) {
 	if s.redis != nil {
 		_ = s.redis.Set(context.Background(), fmt.Sprintf("nodes:%s:online", nodeID), "1", onlineTTL).Err()
 	}
+}
+
+// publishNodeStatus tells the panel's event streams that a node's agent connected or disconnected.
+func (s *NodeAgentServer) publishNodeStatus(nodeID, status string) {
+	s.events.Publish(events.Event{Type: events.TypeNodeStatus, NodeID: nodeID, Data: map[string]any{"status": status}})
 }
 
 // publish sends a payload to a Redis channel for REST processes running separately from the gRPC server.
