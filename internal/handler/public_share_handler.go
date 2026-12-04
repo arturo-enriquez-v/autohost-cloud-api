@@ -369,7 +369,7 @@ func (h *PublicShareHandler) writeGatewayError(w http.ResponseWriter, err error,
 func (h *PublicShareHandler) GetPublicShareInfo(w http.ResponseWriter, r *http.Request) {
 	share, ok := h.gw.Share(chi.URLParam(r, "shareId"))
 	if !ok {
-		writeShareJSONError(w, "Este enlace compartido no existe o fue revocado.", http.StatusNotFound)
+		writeShareJSONError(w, "This shared link does not exist or was revoked.", http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -400,10 +400,10 @@ func (h *PublicShareHandler) UnlockPublicShare(w http.ResponseWriter, r *http.Re
 	token, share, err := h.gw.Unlock(shareID, req.Password)
 	switch {
 	case errors.Is(err, network.ErrShareNotFound):
-		writeShareJSONError(w, "Enlace no encontrado", http.StatusNotFound)
+		writeShareJSONError(w, "Shared link not found", http.StatusNotFound)
 		return
 	case errors.Is(err, network.ErrWrongSharePassword):
-		writeShareJSONError(w, "Contraseña incorrecta", http.StatusUnauthorized)
+		writeShareJSONError(w, "Incorrect password", http.StatusUnauthorized)
 		return
 	case err != nil:
 		writeShareJSONError(w, "failed to issue session token", http.StatusInternalServerError)
@@ -433,7 +433,7 @@ func (h *PublicShareHandler) authorizePublicShareRequest(
 		token = strings.TrimSpace(r.URL.Query().Get("st"))
 	}
 	if token == "" {
-		writeShareJSONError(w, "Se requiere contraseña para acceder a este recurso", http.StatusUnauthorized)
+		writeShareJSONError(w, "A password is required to access this folder", http.StatusUnauthorized)
 		return nil, nil, false
 	}
 
@@ -451,13 +451,13 @@ func (h *PublicShareHandler) authorizePublicShareRequest(
 		}
 	}
 	if !allowed {
-		writeShareJSONError(w, "No tienes permisos suficientes en esta carpeta compartida", http.StatusForbidden)
+		writeShareJSONError(w, "This shared folder does not allow that action", http.StatusForbidden)
 		return nil, nil, false
 	}
 
 	targetNode, err := h.nodeSvc.GetByID(share.NodeID)
 	if err != nil || targetNode == nil {
-		writeShareJSONError(w, "El nodo de almacenamiento no está disponible", http.StatusBadGateway)
+		writeShareJSONError(w, "The storage node is not available", http.StatusBadGateway)
 		return nil, nil, false
 	}
 	return share, targetNode, true
@@ -601,12 +601,12 @@ func (h *PublicShareHandler) PublicDeleteFile(w http.ResponseWriter, r *http.Req
 	}
 	reqSubPath := r.URL.Query().Get("path")
 	if strings.TrimSpace(reqSubPath) == "" || filepath.Clean("/"+reqSubPath) == "/" {
-		writeShareJSONError(w, "No se puede eliminar la carpeta raíz compartida", http.StatusForbidden)
+		writeShareJSONError(w, "The shared root folder cannot be deleted", http.StatusForbidden)
 		return
 	}
 	realNodePath, _, err := network.ResolveJailedPath(share.FolderPath, reqSubPath)
 	if err != nil || realNodePath == filepath.Clean("/"+share.FolderPath) {
-		writeShareJSONError(w, "Acceso denegado", http.StatusForbidden)
+		writeShareJSONError(w, "Access denied", http.StatusForbidden)
 		return
 	}
 	delegatedReq := injectNodeAndPath(r, targetNode, realNodePath)
