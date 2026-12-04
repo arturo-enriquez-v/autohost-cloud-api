@@ -115,3 +115,67 @@ func TestResolveEnv(t *testing.T) {
 		}
 	}
 }
+
+// trickyAppValue passes ResolveEnv but breaks a compose file that leaves the value unquoted: `: `
+// starts a nested mapping, ` #` a comment and a leading `*` an alias.
+const trickyAppValue = "*p#ss: w0rd #x"
+
+// collectStrings gathers every string scalar of a parsed YAML document.
+func collectStrings(v any, out map[string]bool) {
+	switch t := v.(type) {
+	case string:
+		out[t] = true
+	case map[string]any:
+		for _, e := range t {
+			collectStrings(e, out)
+		}
+	case []any:
+		for _, e := range t {
+			collectStrings(e, out)
+		}
+	}
+}
+
+// Every free-text setting must reach the container verbatim, whatever characters it has.
+func TestCatalogTemplatesQuoteValues(t *testing.T) {
+	for _, e := range Catalog {
+		tmpl, err := GetAppTemplate(e.Name)
+		if err != nil {
+			t.Fatalf("%s: %v", e.Name, err)
+		}
+		in := sampleInput(e)
+		var tricky []string
+		for _, v := range e.EnvVars {
+			// The service name is a YAML key and ports are validated as numbers by compose.
+			if v.Key == "service-name" || strings.Contains(v.Key, "port") || !strings.Contains(tmpl, "$"+v.Key) {
+				continue
+			}
+			in[v.Key] = trickyAppValue
+			tricky = append(tricky, v.Key)
+		}
+		if len(tricky) == 0 {
+			continue
+		}
+		env, err := e.ResolveEnv(in)
+		if err != nil {
+			t.Fatalf("%s: resolve env: %v", e.Name, err)
+		}
+		var doc any
+		if err := yaml.Unmarshal([]byte(renderTemplate(tmpl, env)), &doc); err != nil {
+			t.Errorf("%s: compose breaks with %v set to %q: %v", e.Name, tricky, trickyAppValue, err)
+			continue
+		}
+		strs := map[string]bool{}
+		collectStrings(doc, strs)
+		found := false
+		for s := range strs {
+			if strings.Contains(s, trickyAppValue) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s: %q did not survive in the compose (settings %v)", e.Name, trickyAppValue, tricky)
+		}
+	}
+}

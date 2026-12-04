@@ -6,9 +6,9 @@ services:
     ports:
       - "$postgres-port:5432"
     environment:
-      POSTGRES_DB: $postgres-database
-      POSTGRES_USER: $postgres-user
-      POSTGRES_PASSWORD: $postgres-password
+      POSTGRES_DB: "$postgres-database"
+      POSTGRES_USER: "$postgres-user"
+      POSTGRES_PASSWORD: "$postgres-password"
     volumes:
       - $service-name-db:/var/lib/postgresql/data
     networks:
@@ -21,14 +21,14 @@ services:
     ports:
       - "$port:22300"
     environment:
-      APP_BASE_URL: http://localhost:$port
+      APP_BASE_URL: "http://localhost:$port"
       APP_PORT: "22300"
       DB_CLIENT: pg
-      POSTGRES_DATABASE: $postgres-database
-      POSTGRES_USER: $postgres-user
-      POSTGRES_PASSWORD: $postgres-password
+      POSTGRES_DATABASE: "$postgres-database"
+      POSTGRES_USER: "$postgres-user"
+      POSTGRES_PASSWORD: "$postgres-password"
       POSTGRES_PORT: "5432"
-      POSTGRES_HOST: $service-name-db
+      POSTGRES_HOST: "$service-name-db"
     depends_on:
       - $service-name-db
     networks:
