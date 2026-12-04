@@ -6,6 +6,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
@@ -29,7 +30,12 @@ type marketplaceAppModel struct {
 	Status    string         `db:"status"`
 	CreatedAt time.Time      `db:"created_at"`
 	UpdatedAt time.Time      `db:"updated_at"`
+	JobError  sql.NullString `db:"job_error"`
 }
+
+// marketplaceErrorChars is how much of a failed install's job error FindByNodeID returns. Older agents
+// store the whole `docker compose up` output, image pull progress included; the cause is at the end.
+const marketplaceErrorChars = 2000
 
 func (r *MarketplaceRepository) Create(app *apps.MarketplaceApp) (*apps.MarketplaceApp, error) {
 	var m marketplaceAppModel
@@ -50,8 +56,11 @@ func (r *MarketplaceRepository) Create(app *apps.MarketplaceApp) (*apps.Marketpl
 func (r *MarketplaceRepository) FindByNodeID(nodeID string) ([]*apps.MarketplaceApp, error) {
 	var models []marketplaceAppModel
 	err := r.db.SelectContext(context.Background(), &models,
-		`SELECT id, node_id, app_name, job_id, status, created_at, updated_at
-		 FROM marketplace_apps WHERE node_id = $1 ORDER BY created_at DESC`, nodeID)
+		`SELECT m.id, m.node_id, m.app_name, m.job_id, m.status, m.created_at, m.updated_at,
+		        CASE WHEN m.status = 'failed' THEN RIGHT(j.error, $2) END AS job_error
+		 FROM marketplace_apps m
+		 LEFT JOIN jobs j ON j.id = m.job_id
+		 WHERE m.node_id = $1 ORDER BY m.created_at DESC`, nodeID, marketplaceErrorChars)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +105,9 @@ func modelToMarketplaceApp(m marketplaceAppModel) *apps.MarketplaceApp {
 	}
 	if m.JobID.Valid {
 		app.JobID = &m.JobID.String
+	}
+	if m.JobError.Valid {
+		app.Error = strings.TrimSpace(m.JobError.String)
 	}
 	return app
 }

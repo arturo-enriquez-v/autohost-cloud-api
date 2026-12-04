@@ -70,6 +70,9 @@ type MarketplaceApp struct {
 	Status    AppStatus `db:"status"   json:"status"`
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
 	UpdatedAt time.Time `db:"updated_at" json:"updated_at"`
+
+	// Error is the end of the install job's error when Status is failed (only in FindByNodeID).
+	Error string `db:"-" json:"error,omitempty"`
 }
 
 // MarketplaceRepository defines the persistence contract for marketplace apps.

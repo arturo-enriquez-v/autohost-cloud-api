@@ -10137,6 +10137,9 @@ components:
         status:
           type: string
           enum: [installing, running, failed]
+        error:
+          type: string
+          description: Last 2000 characters of the install job's error, only when status is failed.
         created_at:
           type: string
           format: date-time
