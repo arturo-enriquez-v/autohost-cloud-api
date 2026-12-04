@@ -5593,7 +5593,7 @@ paths:
       summary: List your Telegram bots
       responses:
         "200":
-          description: Your bots, including their tokens.
+          description: Your bots. Tokens are never returned, only `bot_token_hint`.
           content:
             application/json:
               schema:
@@ -5641,13 +5641,15 @@ paths:
       tags: [Telegram bots]
       operationId: updateTelegramBot
       summary: Update a Telegram bot
-      description: Replaces every field; all of them are required.
+      description: |
+        Replaces the name, token and chat ID. Leave `bot_token` empty or out to keep the saved token
+        (clients never get it back).
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/TelegramBotRequest"
+              $ref: "#/components/schemas/TelegramBotUpdateRequest"
       responses:
         "200":
           description: Updated.
@@ -5674,6 +5676,51 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/TelegramBotNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/telegram-bots/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Bot ID.
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Telegram bots]
+      operationId: testSavedTelegramBot
+      summary: Send a test message with a saved bot
+      description: |
+        Sends a test message from the server with one of your saved bots, to its chat. The token never
+        reaches the client. Shares the limit of `testTelegramBot` (10 messages per user every 10 minutes).
+      responses:
+        "200":
+          description: Message sent.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+                  message:
+                    type: string
+        "400":
+          description: Telegram did not accept the message (fixed message; Telegram's error is only logged).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/TelegramBotNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -6008,8 +6055,8 @@ paths:
       operationId: getNodeAlertConfig
       summary: Get a node's alert configuration
       description: |
-        Requires `alerts:read`. Nodes without a configuration return an empty one. The Telegram bot token
-        is only included for users with `alerts:manage`; for others it is an empty string.
+        Requires `alerts:read`. Nodes without a configuration return an empty one. The Telegram bot token is
+        never returned; users with `alerts:manage` get `telegram_bot_token_hint` to see which one is saved.
       responses:
         "200":
           description: The alert configuration.
@@ -6029,8 +6076,10 @@ paths:
       summary: Set a node's alert configuration
       description: |
         Requires `alerts:manage`. Replaces the whole configuration. Use either a saved bot
-        (`telegram_bot_id`) or an explicit `telegram_bot_token` and `telegram_chat_id`. A threshold of
-        `null` disables that alert. Repeated alerts for the same metric are throttled.
+        (`telegram_bot_id`, one of yours or the one the node already uses) or an explicit
+        `telegram_bot_token` and `telegram_chat_id`. With a chat ID and no token, the saved explicit token
+        is kept (clients never get it back); without a chat ID, Telegram is off. A threshold of `null`
+        disables that alert. Repeated alerts for the same metric are throttled.
       requestBody:
         required: true
         content:
@@ -6045,17 +6094,73 @@ paths:
               schema:
                 $ref: "#/components/schemas/NodeAlertConfig"
         "400":
-          description: Malformed JSON.
+          description: |
+            Malformed JSON (`text/plain`), or a token or chat ID that does not look valid, or a
+            `telegram_bot_id` that is not yours (JSON).
           content:
             text/plain:
               schema:
                 type: string
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /v1/node-alerts/{nodeId}/test:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+    post:
+      tags: [Alerts]
+      operationId: testNodeAlertConfig
+      summary: Send a test message with a node's saved Telegram settings
+      description: |
+        Requires `alerts:manage`. Sends a test message from the server with the node's saved bot token, to
+        its saved chat or to `telegram_chat_id` if given (to try a chat before saving it). The token never
+        reaches the client. Limited to 10 messages per user every 10 minutes, shared with the Telegram bot
+        tests.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                telegram_chat_id:
+                  type: string
+                  description: Another chat to send the test to; the saved one by default.
+      responses:
+        "200":
+          description: Message sent.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+                  message:
+                    type: string
+        "400":
+          description: No token or chat ID saved, a chat ID that does not look valid, or Telegram did not accept the message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/alert-events:
     get:
@@ -7959,12 +8064,19 @@ components:
           example:
             error: diagnostic is not awaiting review
     TelegramBotBadRequest:
-      description: Malformed JSON, or `name`, `bot_token` or `chat_id` missing.
+      description: |
+        Malformed JSON or a required field missing (`text/plain`), or a token or chat ID that does not look
+        valid (JSON).
       content:
         text/plain:
           schema:
             type: string
             examples: [invalid request body]
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: invalid bot token or chat id format
     TelegramBotNotFound:
       description: The bot does not exist or is not yours.
       content:
@@ -10058,9 +10170,21 @@ components:
           type: string
           examples: ["-1001234567890"]
 
+    TelegramBotUpdateRequest:
+      type: object
+      required: [name, chat_id]
+      properties:
+        name:
+          type: string
+        bot_token:
+          type: string
+          description: A new token from BotFather; empty or absent keeps the saved one.
+        chat_id:
+          type: string
+
     TelegramBot:
       type: object
-      required: [id, user_id, name, bot_token, chat_id, created_at, updated_at]
+      required: [id, user_id, name, bot_token_hint, chat_id, created_at, updated_at]
       properties:
         id:
           type: string
@@ -10070,9 +10194,10 @@ components:
           format: uuid
         name:
           type: string
-        bot_token:
+        bot_token_hint:
           type: string
-          description: Returned in full to the bot's owner.
+          description: The last characters of the saved token (`…AbCd`), to tell bots apart. The token itself is never returned.
+          examples: ["…x9Qa"]
         chat_id:
           type: string
         created_at:
@@ -10244,9 +10369,12 @@ components:
         telegram_bot_id:
           type: [string, "null"]
           format: uuid
-          description: A saved bot (`/v1/telegram-bots`). When set, the explicit token and chat ID are ignored.
+          description: |
+            A saved bot (`/v1/telegram-bots`): one of yours, or the one the node already uses. When set, the
+            explicit token and chat ID are ignored.
         telegram_bot_token:
           type: string
+          description: An explicit token. Empty, with a chat ID, keeps the saved one.
         telegram_chat_id:
           type: string
         cpu_threshold:
@@ -10260,26 +10388,39 @@ components:
           type: boolean
 
     NodeAlertConfig:
-      allOf:
-        - $ref: "#/components/schemas/NodeAlertConfigRequest"
-        - type: object
-          required: [node_id]
-          properties:
-            id:
-              type: string
-              format: uuid
-            node_id:
-              type: string
-              format: uuid
-            telegram_bot_token:
-              type: string
-              description: Empty unless the caller has `alerts:manage` on the node.
-            created_at:
-              type: string
-              format: date-time
-            updated_at:
-              type: string
-              format: date-time
+      type: object
+      required: [node_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+          format: uuid
+        telegram_bot_id:
+          type: [string, "null"]
+          format: uuid
+        telegram_bot_token_hint:
+          type: string
+          description: |
+            The last characters of the token in use (`…AbCd`), only for callers with `alerts:manage`. The
+            token itself is never returned.
+        telegram_chat_id:
+          type: string
+        cpu_threshold:
+          type: [number, "null"]
+        ram_threshold:
+          type: [number, "null"]
+        disk_threshold:
+          type: [number, "null"]
+        alert_on_offline:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
 
     AlertEvent:
       type: object

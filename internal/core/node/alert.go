@@ -13,17 +13,19 @@ var ErrNodeAlertNotFound = errors.New("node alert config not found")
 
 // NodeAlert stores the alert configuration for a specific node.
 type NodeAlert struct {
-	ID               string    `db:"id"                 json:"id"`
-	NodeID           string    `db:"node_id"            json:"node_id"`
-	TelegramBotID    *string   `db:"telegram_bot_id"    json:"telegram_bot_id"`
-	TelegramBotToken string    `db:"telegram_bot_token" json:"telegram_bot_token"`
-	TelegramChatID   string    `db:"telegram_chat_id"   json:"telegram_chat_id"`
-	CPUThreshold     *float32  `db:"cpu_threshold"      json:"cpu_threshold"`
-	RAMThreshold     *float32  `db:"ram_threshold"      json:"ram_threshold"`
-	DiskThreshold    *float32  `db:"disk_threshold"     json:"disk_threshold"`
-	AlertOnOffline   bool      `db:"alert_on_offline"   json:"alert_on_offline"`
-	CreatedAt        time.Time `db:"created_at"         json:"created_at"`
-	UpdatedAt        time.Time `db:"updated_at"         json:"updated_at"`
+	ID            string  `db:"id"                 json:"id"`
+	NodeID        string  `db:"node_id"            json:"node_id"`
+	TelegramBotID *string `db:"telegram_bot_id"    json:"telegram_bot_id"`
+	// The token controls the bot: never serialized. Clients see TelegramBotTokenHint.
+	TelegramBotToken     string    `db:"telegram_bot_token" json:"-"`
+	TelegramBotTokenHint string    `db:"-"                  json:"telegram_bot_token_hint,omitempty"`
+	TelegramChatID       string    `db:"telegram_chat_id"   json:"telegram_chat_id"`
+	CPUThreshold         *float32  `db:"cpu_threshold"      json:"cpu_threshold"`
+	RAMThreshold         *float32  `db:"ram_threshold"      json:"ram_threshold"`
+	DiskThreshold        *float32  `db:"disk_threshold"     json:"disk_threshold"`
+	AlertOnOffline       bool      `db:"alert_on_offline"   json:"alert_on_offline"`
+	CreatedAt            time.Time `db:"created_at"         json:"created_at"`
+	UpdatedAt            time.Time `db:"updated_at"         json:"updated_at"`
 }
 
 type NodeAlertRepository interface {
