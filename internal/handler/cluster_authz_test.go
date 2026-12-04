@@ -6,8 +6,11 @@ package handler_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -45,6 +48,13 @@ func (m *memClusterRepo) ListClustersByUserID(_ context.Context, userID string) 
 		if c.UserID == userID {
 			out = append(out, c)
 		}
+	}
+	return out, nil
+}
+func (m *memClusterRepo) ListAllClusters(context.Context) ([]*infra.Cluster, error) {
+	var out []*infra.Cluster
+	for _, c := range m.clusters {
+		out = append(out, c)
 	}
 	return out, nil
 }
@@ -233,5 +243,38 @@ func TestClusterAuthz_OwnerAndAdminAllowed(t *testing.T) {
 	}
 	if code := clusterReq(t, r, http.MethodPut, "/v1/clusters/c-owner/services/s-owner/scale", "u-owner", `{"replicas":3}`); code != http.StatusOK {
 		t.Errorf("owner scale: got %d, want 200", code)
+	}
+}
+
+func TestClusterAuthz_ListShowsOwnOrAllForAdmins(t *testing.T) {
+	r, _ := setupClusterAuthzRouter(t)
+	list := func(userID string) []string {
+		req := httptest.NewRequest(http.MethodGet, "/v1/clusters", nil)
+		req.Header.Set("Authorization", "Bearer "+generateToken(userID, userID+"@test"))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: got %d, want 200", userID, rec.Code)
+		}
+		var out []struct {
+			Cluster struct {
+				ID string `json:"id"`
+			} `json:"cluster"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, len(out))
+		for i, c := range out {
+			ids[i] = c.Cluster.ID
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	if got := list("u-owner"); !reflect.DeepEqual(got, []string{"c-owner"}) {
+		t.Errorf("owner sees %v, want [c-owner]", got)
+	}
+	if got := list("u-admin"); !reflect.DeepEqual(got, []string{"c-attacker", "c-owner"}) {
+		t.Errorf("admin sees %v, want every cluster", got)
 	}
 }

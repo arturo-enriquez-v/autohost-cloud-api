@@ -3539,10 +3539,12 @@ paths:
       tags: [Clusters]
       operationId: listClusters
       summary: List the caller's clusters
-      description: Only clusters the caller owns, with their nodes and services.
+      description: |
+        Clusters the caller owns, with their nodes and services. Global admins get every cluster, as they can
+        open and manage any of them by ID.
       responses:
         "200":
-          description: The caller's clusters.
+          description: The caller's clusters (every cluster for global admins).
           content:
             application/json:
               schema:
@@ -5829,9 +5831,9 @@ paths:
                   examples: [{"service-name": nextcloud, port: "8080"}]
                 devices:
                   type: array
+                  maxItems: 8
                   items:
                     type: string
-                  maxItems: 8
                   description: |
                     Host devices to pass to the first service, as `host[:container[:permissions]]`. Only GPUs
                     (`/dev/dri`), cameras (`/dev/video*`, `/dev/vchiq`, `/dev/vcsm`), USB serial adapters

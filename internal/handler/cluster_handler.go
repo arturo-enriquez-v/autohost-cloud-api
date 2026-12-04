@@ -117,7 +117,9 @@ func (h *ClusterHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clusters, err := h.service.ListClusters(r.Context(), claims.UserID)
+	// Admins can open and manage any cluster by ID, so they also see all of them in the list.
+	all := checkAdminAccess(r.Context(), h.rbacSvc, claims.UserID)
+	clusters, err := h.service.ListClusters(r.Context(), claims.UserID, all)
 	if err != nil {
 		writeClusterError(w, err)
 		return

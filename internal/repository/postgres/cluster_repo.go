@@ -58,6 +58,16 @@ func (r *ClusterRepository) ListClustersByUserID(ctx context.Context, userID str
 	return list, nil
 }
 
+// ListAllClusters returns every cluster, for global admins.
+func (r *ClusterRepository) ListAllClusters(ctx context.Context) ([]*infra.Cluster, error) {
+	var list []*infra.Cluster
+	query := `SELECT id, user_id, name, status, overlay_network, created_at, updated_at FROM clusters ORDER BY created_at DESC`
+	if err := r.db.SelectContext(ctx, &list, query); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 func (r *ClusterRepository) DeleteCluster(ctx context.Context, id string) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM clusters WHERE id = $1`, id)
 	return err

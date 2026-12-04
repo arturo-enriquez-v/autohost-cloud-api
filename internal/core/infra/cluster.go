@@ -116,6 +116,7 @@ type ClusterRepository interface {
 	CreateCluster(ctx context.Context, c *Cluster) (*Cluster, error)
 	GetClusterByID(ctx context.Context, id string) (*Cluster, error)
 	ListClustersByUserID(ctx context.Context, userID string) ([]*Cluster, error)
+	ListAllClusters(ctx context.Context) ([]*Cluster, error)
 	DeleteCluster(ctx context.Context, id string) error
 
 	AddClusterNode(ctx context.Context, cn *ClusterNode) (*ClusterNode, error)
@@ -307,8 +308,14 @@ func (s *ClusterManager) GetClusterWithDetails(ctx context.Context, clusterID st
 }
 
 // ListClusters returns all clusters owned by the user.
-func (s *ClusterManager) ListClusters(ctx context.Context, userID string) ([]*ClusterWithDetails, error) {
-	clusters, err := s.repo.ListClustersByUserID(ctx, userID)
+func (s *ClusterManager) ListClusters(ctx context.Context, userID string, all bool) ([]*ClusterWithDetails, error) {
+	var clusters []*Cluster
+	var err error
+	if all {
+		clusters, err = s.repo.ListAllClusters(ctx)
+	} else {
+		clusters, err = s.repo.ListClustersByUserID(ctx, userID)
+	}
 	if err != nil {
 		return nil, err
 	}
