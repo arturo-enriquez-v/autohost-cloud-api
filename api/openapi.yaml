@@ -5824,13 +5824,19 @@ paths:
                     Values for the app's variables, by `key` (see `env_vars` in the catalog). For a catalog app,
                     empty values take the catalog `default` or are generated (`generate`), and keys the app does
                     not define are ignored. Values cannot contain quotes, `$`, backticks, backslashes or line
-                    breaks, and are at most 256 characters.
+                    breaks, and are at most 256 characters. `service-name` must start with a letter or digit and
+                    contain only letters, digits, `.`, `_` or `-` (up to 63 characters).
                   examples: [{"service-name": nextcloud, port: "8080"}]
                 devices:
                   type: array
                   items:
                     type: string
-                  description: Host devices to pass to the containers.
+                  maxItems: 8
+                  description: |
+                    Host devices to pass to the first service, as `host[:container[:permissions]]`. Only GPUs
+                    (`/dev/dri`), cameras (`/dev/video*`, `/dev/vchiq`, `/dev/vcsm`), USB serial adapters
+                    (`/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/serial/`, `/dev/bus/usb/`), `/dev/net/tun` and audio
+                    (`/dev/snd`) are allowed.
                   examples: [[/dev/dri]]
                 cap_add:
                   type: array
@@ -5866,7 +5872,8 @@ paths:
         "400":
           description: |
             Malformed JSON, `node_id` or `app_name` missing, an app not in the catalog (without `compose`), a
-            required catalog variable without a value, or a variable value that is not allowed.
+            required catalog variable without a value, a variable value that is not allowed, or a device that is
+            not allowed.
           content:
             text/plain:
               schema:

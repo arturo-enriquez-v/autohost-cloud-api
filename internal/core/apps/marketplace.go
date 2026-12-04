@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -31,6 +32,13 @@ var (
 
 // GenerateHex32 marks a variable the API fills with 32 random bytes in hex (64 chars) when empty.
 const GenerateHex32 = "hex32"
+
+// ServiceNameKey is the catalog setting that names the compose services, containers and volumes.
+const ServiceNameKey = "service-name"
+
+// serviceNameRe is a valid compose service and container name. Templates append suffixes such as
+// "-db" or "-data", so it stays well below Docker's limits.
+var serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 
 // maxAppSettingLen bounds a single variable value.
 const maxAppSettingLen = 256
@@ -346,6 +354,9 @@ func (e AppCatalogEntry) ResolveEnv(in map[string]string) (map[string]string, er
 		}
 		if strings.ContainsAny(val, forbiddenAppSettingChars) {
 			return nil, fmt.Errorf("%w: %s cannot contain quotes, $, backticks, backslashes or line breaks", ErrInvalidAppSetting, v.Key)
+		}
+		if v.Key == ServiceNameKey && !serviceNameRe.MatchString(val) {
+			return nil, fmt.Errorf("%w: %s must start with a letter or digit and contain only letters, digits, '.', '_' or '-' (up to 63 characters)", ErrInvalidAppSetting, v.Key)
 		}
 		out[v.Key] = val
 	}

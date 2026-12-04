@@ -170,8 +170,11 @@ func TestMarketplaceHandler_DeployApp_SuccessSelfHosted(t *testing.T) {
 
 func TestMarketplaceHandler_DeployApp_RejectsBadSettings(t *testing.T) {
 	cases := map[string]string{
-		"missing required": `{"node_id": "node-1", "app_name": "postgres", "env_vars": {}}`,
-		"breaks template":  `{"node_id": "node-1", "app_name": "postgres", "env_vars": {"postgres-password": "a\"b"}}`,
+		"missing required":         `{"node_id": "node-1", "app_name": "postgres", "env_vars": {}}`,
+		"breaks template":          `{"node_id": "node-1", "app_name": "postgres", "env_vars": {"postgres-password": "a\"b"}}`,
+		"bad service name":         `{"node_id": "node-1", "app_name": "postgres", "env_vars": {"service-name": "db: x", "postgres-password": "pw"}}`,
+		"forbidden device":         `{"node_id": "node-1", "app_name": "jellyfin", "env_vars": {}, "devices": ["/dev/sda:/dev/sda"]}`,
+		"device on custom compose": `{"node_id": "node-1", "app_name": "mine", "compose": "services: {}", "devices": ["/dev/mem"]}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

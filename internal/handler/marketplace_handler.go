@@ -106,6 +106,12 @@ func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := apps.ValidateDevices(req.Devices); err != nil {
+		// Built from the request and fixed text only, safe to return.
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	var composeStr string
 	env := req.EnvVars
 	if req.Compose != "" {
