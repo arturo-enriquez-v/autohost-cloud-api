@@ -417,7 +417,10 @@ func (h *BackupHandler) agentAPIURL(r *http.Request) string {
 	if h.nodeFileHandler != nil {
 		return h.nodeFileHandler.ResolveMasterBaseURL(r)
 	}
-	return resolveAPIURL(r)
+	if u := platform.AgentAPIURL(nil, requestBaseURL(r)); u != "" {
+		return u
+	}
+	return "http://127.0.0.1:" + platform.AgentAPIPort()
 }
 
 // ─── Upload & Download Handlers ─────────────────────────────────────────────
@@ -622,23 +625,6 @@ func (h *BackupHandler) GetStorageUsage(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(usage)
-}
-
-func resolveAPIURL(r *http.Request) string {
-	if u := os.Getenv("API_PUBLIC_URL"); u != "" {
-		return strings.TrimRight(u, "/")
-	}
-	if u := os.Getenv("API_URL"); u != "" {
-		return strings.TrimRight(u, "/")
-	}
-	if r != nil && r.Host != "" {
-		scheme := "http"
-		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-			scheme = "https"
-		}
-		return fmt.Sprintf("%s://%s", scheme, r.Host)
-	}
-	return "http://localhost:8080"
 }
 
 func strPtr(s string) *string {
