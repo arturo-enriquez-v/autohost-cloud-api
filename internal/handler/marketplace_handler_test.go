@@ -190,6 +190,12 @@ func TestMarketplaceHandler_DeployApp_RejectsBadSettings(t *testing.T) {
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
 			}
+			var body struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Error == "" {
+				t.Fatalf("expected a JSON error, got %q", w.Body.String())
+			}
 			if disp.lastParams != "" {
 				t.Fatal("no job must be dispatched")
 			}

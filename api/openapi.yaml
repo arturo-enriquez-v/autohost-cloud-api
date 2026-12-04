@@ -5877,16 +5877,20 @@ paths:
             required catalog variable without a value, a variable value that is not allowed, or a device that is
             not allowed.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ['app "foo" not found in catalog', "missing required app setting: postgres-password"]
+                $ref: "#/components/schemas/Error"
+              examples:
+                notInCatalog:
+                  value: {error: 'app "foo" not found in catalog'}
+                missingSetting:
+                  value: {error: "missing required app setting: postgres-password"}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/Forbidden"
+          $ref: "#/components/responses/ForbiddenJSON"
         "500":
-          $ref: "#/components/responses/InternalError"
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/marketplace/apps/node/{nodeID}:
     get:
@@ -5916,7 +5920,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
-          $ref: "#/components/responses/InternalError"
+          $ref: "#/components/responses/InternalErrorJSON"
 
   /v1/plans:
     get:

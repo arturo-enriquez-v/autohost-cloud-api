@@ -15,6 +15,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
 	"github.com/arturo/autohost-cloud-api/internal/dispatcher"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -87,28 +88,28 @@ type deployAppRequest struct {
 func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req deployAppRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if req.NodeID == "" || req.AppName == "" {
-		http.Error(w, "node_id and app_name are required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "node_id and app_name are required")
 		return
 	}
 
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, req.NodeID, identity.PermContainersDeploy); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	if err := apps.ValidateDevices(req.Devices); err != nil {
 		// Built from the request and fixed text only, safe to return.
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -120,7 +121,7 @@ func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 		// Validate the app is in the catalog.
 		entry, ok := apps.GetCatalogEntry(req.AppName)
 		if !ok {
-			http.Error(w, fmt.Sprintf("app %q not found in catalog", req.AppName), http.StatusBadRequest)
+			response.RespondError(w, http.StatusBadRequest, fmt.Sprintf("app %q not found in catalog", req.AppName))
 			return
 		}
 
@@ -128,11 +129,11 @@ func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, apps.ErrMissingAppSetting), errors.Is(err, apps.ErrInvalidAppSetting):
 			// Built from the catalog keys only, safe to return.
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			response.RespondError(w, http.StatusBadRequest, err.Error())
 			return
 		case err != nil:
 			log.Printf("[ERROR] marketplace: resolve settings (%s): %v", req.AppName, err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			response.RespondError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		env = resolved
@@ -141,7 +142,7 @@ func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 		composeContent, err := apps.GetAppTemplate(req.AppName)
 		if err != nil {
 			log.Printf("[ERROR] marketplace: fetch template (%s): %v", req.AppName, err)
-			http.Error(w, fmt.Sprintf("could not fetch app template for %q", req.AppName), http.StatusInternalServerError)
+			response.RespondError(w, http.StatusInternalServerError, fmt.Sprintf("could not fetch app template for %q", req.AppName))
 			return
 		}
 		composeStr = composeContent
@@ -160,7 +161,7 @@ func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 	paramsBytes, err := json.Marshal(installParams)
 	if err != nil {
 		log.Printf("[ERROR] marketplace: marshal params: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	paramsJSON := string(paramsBytes)
@@ -173,7 +174,7 @@ func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		log.Printf("[ERROR] marketplace: create app record: %v", err)
-		http.Error(w, "could not create marketplace record", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not create marketplace record")
 		return
 	}
 
@@ -181,7 +182,7 @@ func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 	j, err := h.jobService.DispatchWithParams(req.NodeID, "marketplace.install", jobs.CommandTypeInstallApp, paramsJSON)
 	if err != nil {
 		log.Printf("[ERROR] marketplace: dispatch job: %v", err)
-		http.Error(w, "could not create job", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not create job")
 		return
 	}
 
@@ -213,17 +214,17 @@ func (h *MarketplaceHandler) ListNodeApps(w http.ResponseWriter, r *http.Request
 	nodeID := chi.URLParam(r, "nodeID")
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermContainersRead); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	apps, err := h.marketplaceRepo.FindByNodeID(nodeID)
 	if err != nil {
 		log.Printf("[ERROR] marketplace: list node apps: %v", err)
-		http.Error(w, "could not list apps", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not list apps")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
