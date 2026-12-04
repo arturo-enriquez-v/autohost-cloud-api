@@ -54,18 +54,17 @@ func (h *NodeHandler) List(w http.ResponseWriter, r *http.Request) {
 		isAdmin := checkAdminAccess(r.Context(), h.rbacSvc, userID)
 		allNodes, err := h.service.GetAll()
 		if err == nil && len(allNodes) > 0 {
+			var perms *identity.NodePermissionsResolver
+			if !isAdmin {
+				if perms, err = h.rbacSvc.NodePermissionsResolver(r.Context(), userID); err != nil {
+					log.Printf("[ERROR] list nodes: load permissions: %v", err)
+					response.RespondError(w, http.StatusInternalServerError, "could not list nodes")
+					return
+				}
+			}
 			out := make([]*node.Node, 0, len(allNodes))
 			for _, n := range allNodes {
-				if isAdmin {
-					n.RolePreset = identity.NodePresetAdmin
-					n.Permissions = []string{identity.PermWildcard}
-					out = append(out, n)
-					continue
-				}
-				preset, perms, allowed, err := h.rbacSvc.GetEffectiveNodePermissions(r.Context(), userID, n.ID)
-				if err == nil && allowed && identity.HasPermission(perms, identity.PermNodeRead) {
-					n.RolePreset = preset
-					n.Permissions = perms
+				if visibleNode(perms, isAdmin, identity.NodeRef{ID: n.ID, OwnerID: n.OwnerID, ProjectID: n.ProjectID}, &n.RolePreset, &n.Permissions) {
 					out = append(out, n)
 				}
 			}
@@ -117,18 +116,17 @@ func (h *NodeHandler) ListWithMetrics(w http.ResponseWriter, r *http.Request) {
 		isAdmin := checkAdminAccess(r.Context(), h.rbacSvc, userID)
 		allNodes, err := h.service.GetAllWithMetrics()
 		if err == nil && len(allNodes) > 0 {
+			var perms *identity.NodePermissionsResolver
+			if !isAdmin {
+				if perms, err = h.rbacSvc.NodePermissionsResolver(r.Context(), userID); err != nil {
+					log.Printf("[ERROR] list nodes with metrics: load permissions: %v", err)
+					response.RespondError(w, http.StatusInternalServerError, "could not list nodes")
+					return
+				}
+			}
 			out := make([]*node.NodeWithMetrics, 0, len(allNodes))
 			for _, n := range allNodes {
-				if isAdmin {
-					n.RolePreset = identity.NodePresetAdmin
-					n.Permissions = []string{identity.PermWildcard}
-					out = append(out, n)
-					continue
-				}
-				preset, perms, allowed, err := h.rbacSvc.GetEffectiveNodePermissions(r.Context(), userID, n.ID)
-				if err == nil && allowed && identity.HasPermission(perms, identity.PermNodeRead) {
-					n.RolePreset = preset
-					n.Permissions = perms
+				if visibleNode(perms, isAdmin, identity.NodeRef{ID: n.ID, OwnerID: n.OwnerID, ProjectID: n.ProjectID}, &n.RolePreset, &n.Permissions) {
 					out = append(out, n)
 				}
 			}
@@ -314,4 +312,20 @@ func (h *NodeHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// visibleNode reports whether the caller may see the node in a list (node:read) and fills in its role and
+// permissions. Admins see every node with full permissions.
+func visibleNode(perms *identity.NodePermissionsResolver, isAdmin bool, n identity.NodeRef, rolePreset *string, permissions *[]string) bool {
+	if isAdmin {
+		*rolePreset = identity.NodePresetAdmin
+		*permissions = []string{identity.PermWildcard}
+		return true
+	}
+	preset, p, allowed := perms.Permissions(n)
+	if !allowed || !identity.HasPermission(p, identity.PermNodeRead) {
+		return false
+	}
+	*rolePreset, *permissions = preset, p
+	return true
 }
