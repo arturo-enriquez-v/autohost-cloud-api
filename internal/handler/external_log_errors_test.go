@@ -22,7 +22,9 @@ import (
 // extLogErrRepo: nothing exists to delete or revoke, and storing an entry fails in the database.
 type extLogErrRepo struct{ *extLogMemRepo }
 
-func (extLogErrRepo) DeleteLog(context.Context, string, string) error { return node.ErrExternalLogNotFound }
+func (extLogErrRepo) DeleteLog(context.Context, string, string) error {
+	return node.ErrExternalLogNotFound
+}
 func (extLogErrRepo) RevokeToken(context.Context, string, string) error {
 	return node.ErrExternalLogTokenNotFound
 }
