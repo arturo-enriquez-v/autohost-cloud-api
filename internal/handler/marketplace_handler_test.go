@@ -174,6 +174,7 @@ func TestMarketplaceHandler_DeployApp_RejectsBadSettings(t *testing.T) {
 		"breaks template":          `{"node_id": "node-1", "app_name": "postgres", "env_vars": {"postgres-password": "a\"b"}}`,
 		"bad service name":         `{"node_id": "node-1", "app_name": "postgres", "env_vars": {"service-name": "db: x", "postgres-password": "pw"}}`,
 		"forbidden device":         `{"node_id": "node-1", "app_name": "jellyfin", "env_vars": {}, "devices": ["/dev/sda:/dev/sda"]}`,
+		"forbidden capability":     `{"node_id": "node-1", "app_name": "mine", "compose": "services: {}", "cap_add": ["SYS_ADMIN"]}`,
 		"device on custom compose": `{"node_id": "node-1", "app_name": "mine", "compose": "services: {}", "devices": ["/dev/mem"]}`,
 	}
 	for name, body := range cases {

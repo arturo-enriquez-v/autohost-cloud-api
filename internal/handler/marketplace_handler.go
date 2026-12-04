@@ -107,6 +107,11 @@ func (h *MarketplaceHandler) DeployApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := apps.ValidateCapabilities(req.CapAdd); err != nil {
+		// Built from the request and fixed text only, safe to return.
+		response.RespondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := apps.ValidateDevices(req.Devices); err != nil {
 		// Built from the request and fixed text only, safe to return.
 		response.RespondError(w, http.StatusBadRequest, err.Error())
