@@ -41,6 +41,9 @@ type Cluster struct {
 	OverlayNetwork string    `db:"overlay_network" json:"overlay_network"`
 	CreatedAt      time.Time `db:"created_at"      json:"created_at"`
 	UpdatedAt      time.Time `db:"updated_at"      json:"updated_at"`
+
+	// OwnerEmail is the email of the owner (UserID), for admins who see other users' clusters.
+	OwnerEmail string `db:"owner_email" json:"owner_email,omitempty"`
 }
 
 // ClusterNode associates a registered AutoHost node to a Swarm cluster.

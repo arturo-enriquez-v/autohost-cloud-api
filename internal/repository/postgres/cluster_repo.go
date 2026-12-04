@@ -37,7 +37,7 @@ func (r *ClusterRepository) CreateCluster(ctx context.Context, c *infra.Cluster)
 
 func (r *ClusterRepository) GetClusterByID(ctx context.Context, id string) (*infra.Cluster, error) {
 	var c infra.Cluster
-	query := `SELECT id, user_id, name, status, overlay_network, created_at, updated_at FROM clusters WHERE id = $1`
+	query := `SELECT c.id, c.user_id, c.name, c.status, c.overlay_network, c.created_at, c.updated_at, COALESCE(u.email, '') AS owner_email FROM clusters c LEFT JOIN users u ON u.id = c.user_id WHERE c.id = $1`
 	err := r.db.GetContext(ctx, &c, query, id)
 	if err == sql.ErrNoRows {
 		return nil, infra.ErrClusterNotFound
@@ -50,7 +50,7 @@ func (r *ClusterRepository) GetClusterByID(ctx context.Context, id string) (*inf
 
 func (r *ClusterRepository) ListClustersByUserID(ctx context.Context, userID string) ([]*infra.Cluster, error) {
 	var list []*infra.Cluster
-	query := `SELECT id, user_id, name, status, overlay_network, created_at, updated_at FROM clusters WHERE user_id = $1 ORDER BY created_at DESC`
+	query := `SELECT c.id, c.user_id, c.name, c.status, c.overlay_network, c.created_at, c.updated_at, COALESCE(u.email, '') AS owner_email FROM clusters c LEFT JOIN users u ON u.id = c.user_id WHERE c.user_id = $1 ORDER BY c.created_at DESC`
 	err := r.db.SelectContext(ctx, &list, query, userID)
 	if err != nil {
 		return nil, err
@@ -61,7 +61,7 @@ func (r *ClusterRepository) ListClustersByUserID(ctx context.Context, userID str
 // ListAllClusters returns every cluster, for global admins.
 func (r *ClusterRepository) ListAllClusters(ctx context.Context) ([]*infra.Cluster, error) {
 	var list []*infra.Cluster
-	query := `SELECT id, user_id, name, status, overlay_network, created_at, updated_at FROM clusters ORDER BY created_at DESC`
+	query := `SELECT c.id, c.user_id, c.name, c.status, c.overlay_network, c.created_at, c.updated_at, COALESCE(u.email, '') AS owner_email FROM clusters c LEFT JOIN users u ON u.id = c.user_id ORDER BY c.created_at DESC`
 	if err := r.db.SelectContext(ctx, &list, query); err != nil {
 		return nil, err
 	}

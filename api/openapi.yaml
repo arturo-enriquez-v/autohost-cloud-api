@@ -9273,6 +9273,9 @@ components:
         updated_at:
           type: string
           format: date-time
+        owner_email:
+          type: string
+          description: Email of the owner (`user_id`); global admins also see other users' clusters.
 
     ClusterNode:
       type: object
