@@ -2010,7 +2010,7 @@ paths:
                 : connected
 
                 event: containers
-                data: {"containers":[{"id":"3f2a","name":"nginx","image":"nginx:1.27","state":"running","status":"Up 2 hours","cpu":"0.12%","mem":"12MiB / 1.9GiB","memPerc":"0.61%"}]}
+                data: {"containers":[{"id":"3f2a","name":"nginx","image":"nginx:1.27","state":"running","status":"Up 2 hours","cpu":"0.12%","mem":"12MiB / 1.9GiB","mem_perc":"0.61%"}]}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -8821,9 +8821,9 @@ components:
         mem:
           type: string
           description: Memory usage as reported by Docker, e.g. `12MiB / 1.9GiB`.
-        memPerc:
+        mem_perc:
           type: string
-          description: Memory usage percentage as reported by Docker. Note the camelCase name.
+          description: Memory usage percentage as reported by Docker, e.g. `0.61%`.
         ports:
           type: array
           description: |

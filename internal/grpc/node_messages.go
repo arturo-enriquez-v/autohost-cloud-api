@@ -156,7 +156,7 @@ type containerInfo struct {
 	Status  string          `json:"status"`
 	CPU     string          `json:"cpu,omitempty"`
 	Mem     string          `json:"mem,omitempty"`
-	MemPerc string          `json:"memPerc,omitempty"`
+	MemPerc string          `json:"mem_perc,omitempty"`
 	Ports   []containerPort `json:"ports,omitempty"`
 }
 
