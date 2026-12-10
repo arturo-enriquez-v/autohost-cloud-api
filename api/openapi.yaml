@@ -8,8 +8,8 @@ info:
 
     ## Authentication
     - **Users** send a JWT access token as `Authorization: Bearer <token>`. Browser sessions may send it
-      in the `access_token` cookie instead, and WebSocket/SSE connections as the `token` (or
-      `access_token`) query parameter.
+      in the `access_token` cookie instead. Tokens in the query string are refused; the terminal WebSocket
+      takes a single-use `ticket` from `createTerminalTicket`.
     - **Scripts and MCP clients** can use a personal API token (`ahp_...`, from `POST /v1/api-tokens`) as
       `Authorization: Bearer <token>` on the same routes. It acts as its owner, limited by its scope:
       - `read`: `GET`/`HEAD` requests only (no WebSocket upgrades), and only `*:read` node permissions.
@@ -1112,15 +1112,13 @@ paths:
       summary: Stream live metrics (Server-Sent Events)
       description: |
         Opens a Server-Sent Events stream with every metric sample the node sends over gRPC. Requires
-        `metrics:read` on the node. Browsers can authenticate with the `access_token` cookie or the `token`
-        query parameter, since `EventSource` cannot set headers.
+        `metrics:read` on the node. Browsers authenticate with the `access_token` cookie, since `EventSource`
+        cannot set headers.
 
         The stream sends:
         - `: connected` once, as soon as the stream opens;
         - `: keepalive` comments every 30 seconds;
         - `event: metric` with a `LiveNodeMetric` JSON object as `data`, for each sample.
-      parameters:
-        - $ref: "#/components/parameters/TokenQuery"
       responses:
         "200":
           description: Event stream. It stays open until the client disconnects.
@@ -2038,8 +2036,6 @@ paths:
           available, the latest snapshot is sent right away.
         - `server-error`: `{"message": "..."}` when the node is not connected.
         - `: connected` and `: ping` comments (every 30 seconds).
-      parameters:
-        - $ref: "#/components/parameters/TokenQuery"
       responses:
         "200":
           description: Event stream.
@@ -2200,7 +2196,6 @@ paths:
         - `server-error`: `{"message": "..."}` when the node is not connected;
         - `: connected` and `: ping` comments (every 5 seconds).
       parameters:
-        - $ref: "#/components/parameters/TokenQuery"
         - name: unit
           in: query
           description: Only logs of this systemd unit. All units when empty.
@@ -2792,9 +2787,7 @@ paths:
       description: |
         Requires `terminal:exec`, which gives a **root shell** on the node. Upgrade the connection to a
         WebSocket. Browsers, which cannot send headers on a WebSocket, authenticate with a `ticket` from
-        `createTerminalTicket` (single use, 30 seconds) or the `access_token` cookie. The `token` query
-        parameter is still accepted for older panels but puts the session token in proxy logs; it will be
-        removed. The `Origin` header, when present, must be an allowed origin.
+        `createTerminalTicket` (single use, 30 seconds) or the `access_token` cookie. The `Origin` header, when present, must be an allowed origin.
 
         **Messages from the server** are JSON text frames:
         - `{"type": "connected", "session_id": "..."}` once the shell is ready;
@@ -2816,7 +2809,6 @@ paths:
           schema:
             type: string
             pattern: "^[0-9a-f]{64}$"
-        - $ref: "#/components/parameters/TokenQuery"
         - name: cols
           in: query
           schema:
@@ -7624,13 +7616,6 @@ components:
       schema:
         type: string
         format: uuid
-    TokenQuery:
-      name: token
-      in: query
-      required: false
-      description: Access token, for clients that cannot send headers (EventSource, WebSocket).
-      schema:
-        type: string
     NodeIDPath:
       name: id
       in: path

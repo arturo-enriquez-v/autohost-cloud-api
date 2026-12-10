@@ -87,10 +87,8 @@ func (h *NodeTerminalHandler) IssueTicket(w http.ResponseWriter, r *http.Request
 }
 
 // ticketOrAuth authenticates the WebSocket with ?ticket= (redeemed once, only for the node it was issued
-// for) or, otherwise, like any other route.
+// for) or, otherwise, like any other route (Authorization header or session cookie).
 func (h *NodeTerminalHandler) ticketOrAuth(next http.Handler) http.Handler {
-	// TODO: once the panel opens the terminal with tickets everywhere, stop accepting the session token in
-	// ?token= on this route (see PENDIENTES).
 	authed := middleware.Auth(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("ticket")

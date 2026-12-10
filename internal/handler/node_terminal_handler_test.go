@@ -35,9 +35,22 @@ func TestNodeTerminalRoutes_Routing(t *testing.T) {
 		t.Fatalf("failed to sign token: %v", err)
 	}
 
-	// Test GET /v1/nodes/node-123/terminal?token=...
-	reqAuth := httptest.NewRequest(http.MethodGet, "/v1/nodes/node-123/terminal?token="+tokenStr, nil)
-	wAuth := httptest.NewRecorder()
-	r.ServeHTTP(wAuth, reqAuth)
-	t.Logf("/v1/nodes/node-123/terminal with query token -> status %d (body: %s)", wAuth.Code, wAuth.Body.String())
+	// The session token in the URL is refused (it would end up in proxy logs): 401.
+	for _, q := range []string{"token", "access_token"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/nodes/node-123/terminal?"+q+"="+tokenStr, nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("?%s= session token: got %d, want 401", q, w.Code)
+		}
+	}
+
+	// In the Authorization header it authenticates; this user has no access to the node, so 403.
+	req := httptest.NewRequest(http.MethodGet, "/v1/nodes/node-123/terminal", nil)
+	req.Header.Set("Authorization", "Bearer "+tokenStr)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("Authorization header: got %d, want 403", w.Code)
+	}
 }

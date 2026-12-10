@@ -93,7 +93,8 @@ func authenticate(next http.Handler, identityOnly bool) http.Handler {
 
 		// Priority 1: Authorization: Bearer <token> (APIs, CLI, agents)
 		// Priority 2: access_token cookie (browser sessions via Next.js)
-		// Priority 3: ?token= or ?access_token= query parameter (WebSocket / SSE connections)
+		// Tokens in the query string are refused: proxies and access logs record URLs. The terminal
+		// WebSocket uses a single-use ticket instead (node_terminal_handler.go).
 		var raw string
 		fromHeader := false
 		if authz := r.Header.Get("Authorization"); authz != "" {
@@ -109,10 +110,6 @@ func authenticate(next http.Handler, identityOnly bool) http.Handler {
 			return
 		} else if c, err := r.Cookie("access_token"); err == nil && c.Value != "" {
 			raw = c.Value
-		} else if q := r.URL.Query().Get("token"); q != "" {
-			raw = q
-		} else if q := r.URL.Query().Get("access_token"); q != "" {
-			raw = q
 		} else {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

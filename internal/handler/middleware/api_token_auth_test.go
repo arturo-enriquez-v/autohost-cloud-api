@@ -290,6 +290,23 @@ func TestAuthIdentity(t *testing.T) {
 	}
 }
 
+// Auth refuses session tokens in the query string, which proxies and access logs record.
+func TestAuthRejectsQueryToken(t *testing.T) {
+	withTestAPITokens(t)
+	session := signTestJWT(t, "u1")
+
+	for _, q := range []string{"token", "access_token"} {
+		if rec := serveAuth(httptest.NewRequest(http.MethodGet, "/v1/events?"+q+"="+session, nil), nil); rec.Code != http.StatusUnauthorized {
+			t.Errorf("?%s=: got %d, want 401", q, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/events", nil)
+	req.AddCookie(&http.Cookie{Name: "access_token", Value: session})
+	if rec := serveAuth(req, nil); rec.Code != http.StatusOK {
+		t.Errorf("session cookie: got %d, want 200", rec.Code)
+	}
+}
+
 func signTestJWT(t *testing.T, userID string) string {
 	t.Helper()
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, &Claims{
