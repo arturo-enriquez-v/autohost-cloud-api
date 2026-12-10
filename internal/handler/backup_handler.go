@@ -322,7 +322,7 @@ func (h *BackupHandler) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, apps.ErrBackupInObjectStorage):
 			writeJSONError(w, err.Error(), http.StatusNotImplemented)
 		case errors.As(err, &partial):
-			writeJSONError(w, partial.Error(), http.StatusBadGateway)
+			writeJSONError(w, partial.Error(), http.StatusFailedDependency)
 		default:
 			writeJSONError(w, "archive removed but failed to update record", http.StatusInternalServerError)
 		}

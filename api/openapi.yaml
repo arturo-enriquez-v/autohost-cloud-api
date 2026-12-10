@@ -1976,7 +1976,7 @@ paths:
                 $ref: "#/components/schemas/Error"
               example:
                 error: container listing is not available on this server
-        "504":
+        "424":
           description: The agent did not answer in time and there is no recent snapshot.
           content:
             application/json:
@@ -2221,9 +2221,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/FileError"
-        "502":
-          $ref: "#/components/responses/FileAgentError"
-        "504":
+        "424":
           $ref: "#/components/responses/FileAgentError"
     delete:
       tags: [Files]
@@ -2255,9 +2253,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/FileError"
-        "502":
-          $ref: "#/components/responses/FileAgentError"
-        "504":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/mkdir:
@@ -2301,9 +2297,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/FileError"
-        "502":
-          $ref: "#/components/responses/FileAgentError"
-        "504":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/rename:
@@ -2353,9 +2347,7 @@ paths:
           $ref: "#/components/responses/FileError"
         "409":
           $ref: "#/components/responses/FileError"
-        "502":
-          $ref: "#/components/responses/FileAgentError"
-        "504":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/upload:
@@ -2416,9 +2408,7 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "502":
-          $ref: "#/components/responses/FileAgentError"
-        "504":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/download:
@@ -2452,7 +2442,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/FileError"
-        "502":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/content:
@@ -2498,9 +2488,7 @@ paths:
                 $ref: "#/components/schemas/Error"
               example:
                 error: "file is not UTF-8 text: use /download"
-        "502":
-          $ref: "#/components/responses/FileAgentError"
-        "504":
+        "424":
           $ref: "#/components/responses/FileAgentError"
     put:
       tags: [Files]
@@ -2549,9 +2537,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "502":
-          $ref: "#/components/responses/FileAgentError"
-        "504":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/stream:
@@ -2599,7 +2585,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/FileError"
-        "502":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/nodes/{nodeId}/files/transfer:
@@ -2661,9 +2647,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/FileError"
-        "502":
-          $ref: "#/components/responses/FileAgentError"
-        "504":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/node-files/internal-transfer/{transferId}:
@@ -3003,7 +2987,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "502":
+        "424":
           description: Some locations could not be cleaned (e.g. a node is offline).
           content:
             application/json:
@@ -4039,7 +4023,7 @@ paths:
           $ref: "#/components/responses/ShareTokenInvalid"
         "403":
           $ref: "#/components/responses/SharePermissionDenied"
-        "502":
+        "424":
           $ref: "#/components/responses/FileAgentError"
     delete:
       tags: [Public shares]
@@ -4070,7 +4054,7 @@ paths:
           $ref: "#/components/responses/ShareTokenInvalid"
         "403":
           $ref: "#/components/responses/SharePermissionDenied"
-        "502":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/public-shares/{shareId}/download:
@@ -4097,7 +4081,7 @@ paths:
           $ref: "#/components/responses/ShareTokenInvalid"
         "403":
           $ref: "#/components/responses/SharePermissionDenied"
-        "502":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/public-shares/{shareId}/stream:
@@ -4132,7 +4116,7 @@ paths:
           $ref: "#/components/responses/ShareTokenInvalid"
         "403":
           $ref: "#/components/responses/SharePermissionDenied"
-        "502":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/public-shares/{shareId}/mkdir:
@@ -4176,7 +4160,7 @@ paths:
           $ref: "#/components/responses/ShareTokenInvalid"
         "403":
           $ref: "#/components/responses/SharePermissionDenied"
-        "502":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/public-shares/{shareId}/upload:
@@ -4231,7 +4215,7 @@ paths:
           $ref: "#/components/responses/ShareTokenInvalid"
         "403":
           $ref: "#/components/responses/SharePermissionDenied"
-        "502":
+        "424":
           $ref: "#/components/responses/FileAgentError"
 
   /v1/tailscale-funnel/status:
@@ -7712,7 +7696,9 @@ components:
           example:
             error: invalid path
     FileAgentError:
-      description: The node's agent failed (502), did not answer in time (504) or the transfer failed (500).
+      description: |
+        The node's agent failed or did not answer in time (424), or the transfer failed (500). 424 rather
+        than 502/504 because Cloudflare replaces those with its own error page.
       content:
         application/json:
           schema:

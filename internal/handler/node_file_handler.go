@@ -129,10 +129,9 @@ func writeFileOpError(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case filetransfer.KindConflict:
 		code = http.StatusConflict
-	case filetransfer.KindAgent:
-		code = http.StatusBadGateway
-	case filetransfer.KindAgentTimeout:
-		code = http.StatusGatewayTimeout
+	case filetransfer.KindAgent, filetransfer.KindAgentTimeout:
+		// 424, not 502/504: Cloudflare replaces those with its own page and the message is lost.
+		code = http.StatusFailedDependency
 	case filetransfer.KindCancelled:
 		code = http.StatusRequestTimeout
 	}

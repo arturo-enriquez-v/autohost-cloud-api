@@ -102,7 +102,7 @@ func (h *NodeContainerHandler) listContainers(w http.ResponseWriter, r *http.Req
 	case hasCached:
 		writeContainerList(w, cached, true)
 	case errors.Is(err, context.DeadlineExceeded):
-		response.RespondError(w, http.StatusGatewayTimeout, "node did not report its containers in time")
+		response.RespondError(w, http.StatusFailedDependency, "node did not report its containers in time")
 	default:
 		log.Printf("[ERROR] list containers for node %s: %v", nodeID, err)
 		response.RespondError(w, http.StatusInternalServerError, "could not list containers")

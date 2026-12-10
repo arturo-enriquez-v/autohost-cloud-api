@@ -457,7 +457,7 @@ func (h *PublicShareHandler) authorizePublicShareRequest(
 
 	targetNode, err := h.nodeSvc.GetByID(share.NodeID)
 	if err != nil || targetNode == nil {
-		writeShareJSONError(w, "The storage node is not available", http.StatusBadGateway)
+		writeShareJSONError(w, "The storage node is not available", http.StatusFailedDependency)
 		return nil, nil, false
 	}
 	return share, targetNode, true

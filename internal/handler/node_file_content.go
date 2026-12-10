@@ -69,7 +69,7 @@ func (h *NodeFileHandler) WriteFileContent(w http.ResponseWriter, r *http.Reques
 		if filetransfer.KindOf(err) == filetransfer.KindInternal {
 			// Unclassified errors (agent offline or timing out, local I/O): log them, do not echo them.
 			log.Printf("[ERROR] list %s on node %s before writing: %v", dir, targetNode.ID, err)
-			writeFileError(w, "could not check whether the file exists on the node", http.StatusBadGateway)
+			writeFileError(w, "could not check whether the file exists on the node", http.StatusFailedDependency)
 			return
 		}
 		writeFileOpError(w, err)
@@ -137,7 +137,7 @@ func (h *NodeFileHandler) ReadFileContent(w http.ResponseWriter, r *http.Request
 	// Read one byte past the limit to detect larger files without loading them.
 	data, err := io.ReadAll(io.LimitReader(body, maxTextFileBytes+1))
 	if err != nil {
-		writeFileError(w, "could not read file", http.StatusBadGateway)
+		writeFileError(w, "could not read file", http.StatusFailedDependency)
 		return
 	}
 	if len(data) > maxTextFileBytes {

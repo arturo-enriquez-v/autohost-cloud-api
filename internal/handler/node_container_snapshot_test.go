@@ -92,7 +92,7 @@ func TestListContainersErrors(t *testing.T) {
 		want int
 	}{
 		{"offline without cache", &fakeContainerSource{online: false}, http.StatusConflict},
-		{"timeout without cache", &fakeContainerSource{online: true, block: true}, http.StatusGatewayTimeout},
+		{"timeout without cache", &fakeContainerSource{online: true, block: true}, http.StatusFailedDependency},
 		{"error without cache", &fakeContainerSource{online: true, fetchErr: errors.New("boom")}, http.StatusInternalServerError},
 	}
 	for _, tc := range cases {
