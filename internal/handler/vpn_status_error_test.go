@@ -24,7 +24,7 @@ func (failingVPNNodeRepo) UpdateVPNIP(string, string) error {
 
 // A database error while saving the VPN IP is logged, not sent to the agent.
 func TestUpdateVPNStatusHidesInternalErrors(t *testing.T) {
-	h := handler.NewVPNHandler(nil, node.NewNodeService(&failingVPNNodeRepo{}))
+	h := handler.NewVPNHandler(node.NewNodeService(&failingVPNNodeRepo{}))
 	req := httptest.NewRequest(http.MethodPost, "/v1/vpn/status", bytes.NewBufferString(`{"ip_vpn":"100.64.0.5"}`))
 	req = req.WithContext(middleware.ContextWithNodeToken(req.Context(), &node.NodeToken{NodeID: "n1"}))
 	rec := httptest.NewRecorder()

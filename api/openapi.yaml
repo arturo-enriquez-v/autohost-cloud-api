@@ -173,8 +173,7 @@ tags:
       `network:manage` on their target node.
   - name: VPN
     description: |
-      Joining the Headscale (Tailscale) VPN that connects nodes. Users get a pre-auth key; agents report the
-      VPN IP they obtain.
+      Headscale (Tailscale) VPN that connects nodes: agents report the VPN IP they obtain.
   - name: Node network
     description: |
       Network snapshot of a node: interface counters, listening ports, VPN peers, active connections and
@@ -4868,34 +4867,6 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
-  /v1/vpn/key:
-    post:
-      tags: [VPN]
-      operationId: createVPNKey
-      summary: Get a VPN pre-auth key
-      description: |
-        Creates the caller's Headscale user if needed and returns a new reusable pre-auth key, valid for 30
-        days, plus the CLI command that joins a machine to the VPN with it. `GET` does the same.
-      responses:
-        "200":
-          $ref: "#/components/responses/VPNKey"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/InternalError"
-    get:
-      tags: [VPN]
-      operationId: getVPNKey
-      summary: Get a VPN pre-auth key (alias)
-      description: Same as `POST /v1/vpn/key`. It also creates a new key on every call.
-      responses:
-        "200":
-          $ref: "#/components/responses/VPNKey"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/InternalError"
-
   /v1/vpn/status:
     post:
       tags: [VPN, Agent]
@@ -8028,12 +7999,6 @@ components:
           schema:
             type: string
             examples: ["invalid domain: base_domain"]
-    VPNKey:
-      description: A new pre-auth key.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/VPNKey"
     SuccessTrue:
       description: Done.
       content:
@@ -9785,25 +9750,6 @@ components:
           description: Latest cloudflared output lines (admins only).
           items:
             type: string
-
-    VPNKey:
-      type: object
-      required: [login_server, preauth_key, user, command]
-      properties:
-        login_server:
-          type: string
-          description: Headscale URL.
-          examples: [https://hs.autohst.dev]
-        preauth_key:
-          type: string
-          description: Reusable pre-auth key, valid for 30 days.
-        user:
-          type: string
-          description: The caller's Headscale user.
-        command:
-          type: string
-          description: CLI command that joins a machine to the VPN. `--login-server` is omitted for the default server.
-          examples: [autohost vpn connect --authkey <key>]
 
     NetworkInterfaceStat:
       type: object

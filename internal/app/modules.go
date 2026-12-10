@@ -23,7 +23,6 @@ import (
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	"github.com/arturo/autohost-cloud-api/internal/handler"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
-	"github.com/arturo/autohost-cloud-api/internal/platform/headscale"
 	"github.com/arturo/autohost-cloud-api/internal/repository/postgres"
 	"github.com/arturo/autohost-cloud-api/internal/scheduler"
 	"github.com/redis/go-redis/v9"
@@ -92,7 +91,6 @@ var ServiceModule = fx.Provide(
 	identity.NewTelegramBotService,
 	node.NewExternalLogService,
 	network.NewNetworkStatService,
-	network.NewVPNService,
 	identity.NewNotificationService,
 	// Failed scheduled backups are reported (alert event, Telegram, email) wherever their result arrives.
 	func(repo apps.BackupRepository, nodes *node.NodeService, alerts *node.NodeAlertService, events *node.AlertEventService, users *identity.AuthService, email *identity.NotificationService) *apps.BackupService {
@@ -162,7 +160,6 @@ var InfraModule = fx.Provide(
 	provideOptionalRedisClient,
 	events.NewBus,
 	platform.NewGeminiClient,
-	headscale.NewClient,
 	// NodeAgentServer also satisfies ParamDispatcher (used by CaddyRoute and Marketplace handlers).
 	fx.Annotate(
 		func(s *grpcserver.NodeAgentServer) dispatcher.ParamDispatcher { return s },
