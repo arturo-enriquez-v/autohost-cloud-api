@@ -143,4 +143,3 @@ func TestSelfHostedSetupAndRegistrationLock(t *testing.T) {
 		t.Fatalf("expected existing admin to log in via Google OAuth, got user=%v err=%v", u, err)
 	}
 }
-

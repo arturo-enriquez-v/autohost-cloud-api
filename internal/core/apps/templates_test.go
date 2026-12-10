@@ -24,4 +24,3 @@ func TestGetAppTemplate(t *testing.T) {
 		t.Fatal("expected error for non-existent app template, got nil")
 	}
 }
-

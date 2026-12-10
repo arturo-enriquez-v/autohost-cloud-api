@@ -41,4 +41,3 @@ func GetAppTemplate(appName string) (string, error) {
 	}
 	return string(content), nil
 }
-

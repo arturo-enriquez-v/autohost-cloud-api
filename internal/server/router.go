@@ -27,39 +27,39 @@ type RouterParams struct {
 	AuthHandler             *handler.AuthHandler
 	APITokenHandler         *handler.APITokenHandler  `optional:"true"`
 	APITokenService         *identity.APITokenService `optional:"true"`
-	UserHandler             *handler.UserHandler `optional:"true"`
+	UserHandler             *handler.UserHandler      `optional:"true"`
 	RBACService             *identity.RBACService
 	NodeService             *node.NodeService `optional:"true"`
 	NodeHandler             *handler.NodeHandler
-	NodeMetricHandler     *handler.NodeMetricHandler
-	EnrollmentHandler     *handler.EnrollmentHandler
-	HeartbeatsHandler     *handler.HeartbeatsHandler
-	NodeCommandHandler    *handler.NodeCommandHandler
-	JobsHandler           *handler.JobHandler
-	NodeLogHandler        *handler.NodeLogHandler
-	NodeContainerHandler  *handler.NodeContainerHandler
-	NodeAlertHandler      *handler.NodeAlertHandler
-	ScheduledTaskHandler  *handler.ScheduledTaskHandler
-	AlertEventHandler     *handler.AlertEventHandler
-	ProjectHandler        *handler.ProjectHandler
-	PlanHandler           *handler.PlanHandler
+	NodeMetricHandler       *handler.NodeMetricHandler
+	EnrollmentHandler       *handler.EnrollmentHandler
+	HeartbeatsHandler       *handler.HeartbeatsHandler
+	NodeCommandHandler      *handler.NodeCommandHandler
+	JobsHandler             *handler.JobHandler
+	NodeLogHandler          *handler.NodeLogHandler
+	NodeContainerHandler    *handler.NodeContainerHandler
+	NodeAlertHandler        *handler.NodeAlertHandler
+	ScheduledTaskHandler    *handler.ScheduledTaskHandler
+	AlertEventHandler       *handler.AlertEventHandler
+	ProjectHandler          *handler.ProjectHandler
+	PlanHandler             *handler.PlanHandler
 	ServiceMonitorHandler   *handler.ServiceMonitorHandler
 	CaddyRouteHandler       *handler.CaddyRouteHandler
 	CloudflareTunnelHandler *handler.CloudflareTunnelHandler
 	MarketplaceHandler      *handler.MarketplaceHandler
-	WebhookHandler        *handler.WebhookHandler
-	NodeReportHandler     *handler.NodeReportHandler
-	TelegramBotHandler    *handler.TelegramBotHandler
-	ExternalLogHandler    *handler.ExternalLogHandler
-	VPNHandler            *handler.VPNHandler
-	NodeNetworkHandler    *handler.NodeNetworkHandler
-	BackupHandler         *handler.BackupHandler
-	LogDiagnosticHandler  *handler.LogDiagnosticHandler
-	ClusterHandler        *handler.ClusterHandler
-	NotificationHandler   *handler.NotificationHandler
-	EventsHandler         *handler.EventsHandler `optional:"true"`
-	HypervisorHandler     *handler.HypervisorHandler
-	VMHandler             *handler.VMHandler
+	WebhookHandler          *handler.WebhookHandler
+	NodeReportHandler       *handler.NodeReportHandler
+	TelegramBotHandler      *handler.TelegramBotHandler
+	ExternalLogHandler      *handler.ExternalLogHandler
+	VPNHandler              *handler.VPNHandler
+	NodeNetworkHandler      *handler.NodeNetworkHandler
+	BackupHandler           *handler.BackupHandler
+	LogDiagnosticHandler    *handler.LogDiagnosticHandler
+	ClusterHandler          *handler.ClusterHandler
+	NotificationHandler     *handler.NotificationHandler
+	EventsHandler           *handler.EventsHandler `optional:"true"`
+	HypervisorHandler       *handler.HypervisorHandler
+	VMHandler               *handler.VMHandler
 	NodeTerminalHandler     *handler.NodeTerminalHandler
 	NodeFileHandler         *handler.NodeFileHandler
 	PublicShareHandler      *handler.PublicShareHandler

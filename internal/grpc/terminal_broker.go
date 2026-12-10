@@ -230,4 +230,3 @@ func (s *NodeAgentServer) ResizeTerminalSession(nodeID, sessionID string, cols, 
 func (s *NodeAgentServer) CloseTerminalSession(nodeID, sessionID string) {
 	s.terminalBroker.closeSession(nodeID, sessionID, true)
 }
-

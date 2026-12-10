@@ -72,4 +72,3 @@ func TestTerminalBrokerLifecycle(t *testing.T) {
 		t.Fatal("expected session.Done() to be closed")
 	}
 }
-

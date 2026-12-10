@@ -21,11 +21,11 @@ import (
 // nodeRouteExceptions lists node-addressed routes that intentionally do NOT use requireNodePerm, with the
 // reason their authorization is enforced elsewhere. Keep it short: every entry is reviewed by hand.
 var nodeRouteExceptions = map[string]string{
-	"POST /v1/backups/upload/{nodeId}/{recordId}":        "agent endpoint: node token must match {nodeId} and the record's node",
-	"GET /v1/backups/node-download/{nodeId}/{recordId}":  "agent endpoint: node token must match {nodeId} and the record's node",
-	"DELETE /v1/clusters/{clusterId}/nodes/{nodeId}":     "cluster ownership (authorizeCluster) + node must be a member",
-	"PUT /v1/users/{id}/nodes/{nodeId}/permissions":      "global admin only (UserHandler.requireAdmin)",
-	"DELETE /v1/users/{id}/nodes/{nodeId}/permissions":   "global admin only (UserHandler.requireAdmin)",
+	"POST /v1/backups/upload/{nodeId}/{recordId}":       "agent endpoint: node token must match {nodeId} and the record's node",
+	"GET /v1/backups/node-download/{nodeId}/{recordId}": "agent endpoint: node token must match {nodeId} and the record's node",
+	"DELETE /v1/clusters/{clusterId}/nodes/{nodeId}":    "cluster ownership (authorizeCluster) + node must be a member",
+	"PUT /v1/users/{id}/nodes/{nodeId}/permissions":     "global admin only (UserHandler.requireAdmin)",
+	"DELETE /v1/users/{id}/nodes/{nodeId}/permissions":  "global admin only (UserHandler.requireAdmin)",
 }
 
 // newRouterForInspection builds the real router with zero-value handlers. Routes are only registered,

@@ -17,7 +17,9 @@ import (
 
 type fakeNodes struct{}
 
-func (fakeNodes) GetByID(id string) (*node.Node, error) { return &node.Node{ID: id, Hostname: "nas"}, nil }
+func (fakeNodes) GetByID(id string) (*node.Node, error) {
+	return &node.Node{ID: id, Hostname: "nas"}, nil
+}
 
 type fakeConfigs map[string]*node.NodeAlert
 
