@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -63,10 +62,11 @@ func (e *OpError) Unwrap() error { return e.Err }
 func opErr(kind Kind, err error) error  { return &OpError{Kind: kind, Msg: err.Error(), Err: err} }
 func opMsg(kind Kind, msg string) error { return &OpError{Kind: kind, Msg: msg} }
 
-// agentErr wraps an error of a file operation on a remote node. The agent's message is shown to the user,
-// so host paths are trimmed and the cases the user can fix get their own kind instead of a 502.
+// agentErr wraps an error of a file operation on a remote node. The agent's message is shown to the user
+// (agents already send paths relative to the shared folder), and the cases the user can fix get their own
+// kind instead of a 502.
 func agentErr(prefix string, err error) error {
-	msg := hideAgentSharedDir(err.Error())
+	msg := err.Error()
 	if prefix != "" {
 		msg = prefix + ": " + msg
 	}
@@ -91,23 +91,6 @@ func agentErrKind(err error) Kind {
 		return KindInvalid
 	}
 	return KindAgent
-}
-
-// agentSharedDirRe matches a host path up to the agent's shared folder, which install.sh always places at
-// <storage dir>/shared.
-var agentSharedDirRe = regexp.MustCompile(`(^|[\s"'(])/[^\s:"'()]*/shared(/|[\s:"')]|$)`)
-
-// hideAgentSharedDir rewrites the host paths that older agents put in their errors as paths inside the
-// shared folder. Agents since the release after 1.15 already send them that way.
-// TODO: remove once no agent older than that release is connected.
-func hideAgentSharedDir(msg string) string {
-	return agentSharedDirRe.ReplaceAllStringFunc(msg, func(m string) string {
-		sub := agentSharedDirRe.FindStringSubmatch(m)
-		if sub[2] == "/" {
-			return sub[1] + "/"
-		}
-		return sub[1] + "/" + sub[2]
-	})
 }
 
 // KindOf returns the error's Kind (KindInternal for foreign errors).

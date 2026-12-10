@@ -333,22 +333,6 @@ func TestCopyLocalFile(t *testing.T) {
 	}
 }
 
-func TestHideAgentSharedDir(t *testing.T) {
-	cases := map[string]string{
-		"rename failed: rename /var/lib/autohost/shared/docs/a.txt /var/lib/autohost/shared/b.txt: no such file or directory": "rename failed: rename /docs/a.txt /b.txt: no such file or directory",
-		"failed to initialize shared directory: mkdir /data/autohost/shared: permission denied":                               "failed to initialize shared directory: mkdir /: permission denied",
-		"delete failed: unlinkat /var/lib/autohost/shared/x: directory not empty":                                             "delete failed: unlinkat /x: directory not empty",
-		// already relative (current agents) or unrelated: unchanged
-		"rename failed: rename /docs/a.txt /b.txt: file exists":    "rename failed: rename /docs/a.txt /b.txt: file exists",
-		"transfer upload returned HTTP 500: http://api/x/shared/y": "transfer upload returned HTTP 500: http://api/x/shared/y",
-	}
-	for in, want := range cases {
-		if got := hideAgentSharedDir(in); got != want {
-			t.Errorf("hideAgentSharedDir(%q)\n got %q\nwant %q", in, got, want)
-		}
-	}
-}
-
 func TestAgentErrKind(t *testing.T) {
 	cases := map[string]Kind{
 		"rename failed: rename /a /b: no such file or directory": KindNotFound,
