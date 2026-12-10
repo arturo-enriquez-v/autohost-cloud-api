@@ -24,8 +24,8 @@ info:
     every refresh returns a new pair and invalidates the old refresh token.
 
     ## Errors
-    Most errors are returned as **plain text** (`text/plain`) with a short message. Some newer endpoints and
-    every rate-limit response use JSON: `{"error": "<message>"}`.
+    Every error is JSON: `{"error": "<message>"}`, including 401/403 from authentication, unknown routes
+    (404) and rate limits (429).
 
     ## Rate limits
     Sensitive endpoints are rate limited per client IP (and login also per account). When a limit is hit
@@ -181,8 +181,7 @@ tags:
   - name: External logs
     description: |
       Events that your own applications or scripts send to AutoHost with an ingestion token, and that you
-      browse in the dashboard. Logs and tokens belong to the user who created the token. These endpoints
-      answer errors as `{"error": "..."}`, but with a `text/plain` content type.
+      browse in the dashboard. Logs and tokens belong to the user who created the token.
   - name: Log diagnostics
     description: |
       One-off collection of a node's logs (systemd units or containers) that the agent sanitizes and
@@ -313,10 +312,11 @@ paths:
         "401":
           description: Missing or invalid credentials, or credentials not in the `Authorization` header.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ["unauthorized: send the token in the Authorization header"]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "unauthorized: send the token in the Authorization header"
 
   /v1/auth/setup-status:
     get:
@@ -362,24 +362,27 @@ paths:
         "400":
           description: Malformed JSON, or email/password missing.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [email and password required]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "email and password required"
         "403":
           description: Public registration is disabled on this server.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [public registration is disabled on this server]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "public registration is disabled on this server"
         "409":
           description: An account with this email already exists.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [email already exists]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "email already exists"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -410,17 +413,19 @@ paths:
         "401":
           description: Wrong email or password.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [invalid credentials]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid credentials"
         "403":
           description: The account has been deactivated by an admin.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [user account is deactivated]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "user account is deactivated"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -451,10 +456,11 @@ paths:
         "401":
           description: Missing, invalid, expired or already used refresh token.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [invalid or expired refresh token]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid or expired refresh token"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -510,17 +516,19 @@ paths:
         "400":
           description: Malformed JSON or `id_token` missing.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [id_token required]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "id_token required"
         "403":
           description: The account does not exist and public registration is disabled.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [public registration is disabled on this server]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "public registration is disabled on this server"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -573,19 +581,21 @@ paths:
         "400":
           description: Malformed JSON.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [invalid request body]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid request body"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
           description: The profile could not be updated.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [could not update profile]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "could not update profile"
 
   /v1/api-tokens:
     get:
@@ -611,7 +621,7 @@ paths:
         "403":
           $ref: "#/components/responses/SessionRequired"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     post:
       tags: [API tokens]
       operationId: createApiToken
@@ -636,7 +646,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CreatedAPIToken"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -650,7 +660,7 @@ paths:
               example:
                 error: a user can have at most 20 active api tokens
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/api-tokens/{id}:
     parameters:
@@ -682,7 +692,7 @@ paths:
               example:
                 error: api token not found
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/nodes:
     get:
@@ -701,7 +711,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
   /v1/nodes/with-metrics:
     get:
       tags: [Nodes]
@@ -720,7 +730,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/nodes/{id}:
     parameters:
@@ -740,11 +750,11 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
-          $ref: "#/components/responses/NodeNotFoundJSON"
+          $ref: "#/components/responses/NodeIDNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     put:
       tags: [Nodes]
       operationId: updateNode
@@ -769,15 +779,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/Node"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
-          $ref: "#/components/responses/NodeNotFoundJSON"
+          $ref: "#/components/responses/NodeIDNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     delete:
       tags: [Nodes]
       operationId: deleteNode
@@ -791,11 +801,11 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
-          $ref: "#/components/responses/NodeNotFoundJSON"
+          $ref: "#/components/responses/NodeIDNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/enrollments/generate:
     post:
@@ -823,10 +833,11 @@ paths:
         "500":
           description: The token could not be generated or stored.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [could not create token]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "could not create token"
 
   /v1/enrollments/enroll:
     post:
@@ -859,26 +870,29 @@ paths:
         "400":
           description: Malformed JSON, `enroll_token` missing, or the CSR could not be signed.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [missing enroll_token]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "missing enroll_token"
         "401":
           description: The enrollment token is unknown, expired or already used.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [token already used]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "token already used"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
           description: The node, its token or its certificate could not be created.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [failed to create node]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "failed to create node"
 
   /v1/enrollments/renew-cert:
     post:
@@ -923,19 +937,21 @@ paths:
         "400":
           description: '`csr_pem` missing or not a valid CSR.'
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [csr_pem is required]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "csr_pem is required"
         "401":
           $ref: "#/components/responses/NodeUnauthorized"
         "409":
           description: gRPC mTLS is not enabled on this server.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [mTLS is not enabled on this server]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "mTLS is not enabled on this server"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
@@ -979,10 +995,11 @@ paths:
         "400":
           description: Malformed JSON or `version` missing.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [invalid request body]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid request body"
         "401":
           $ref: "#/components/responses/NodeUnauthorized"
         "500":
@@ -1155,19 +1172,21 @@ paths:
         "400":
           description: Malformed JSON, or `name` missing.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [name is required]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "name is required"
         "401":
           $ref: "#/components/responses/NodeUnauthorized"
         "500":
           description: The command could not be stored.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [could not register command]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "could not register command"
 
   /v1/node-commands/{id}:
     delete:
@@ -1192,10 +1211,11 @@ paths:
         "404":
           description: No command with this ID belongs to the calling node.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [command not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "command not found"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1286,19 +1306,21 @@ paths:
         "400":
           description: Missing fields, a command that is not allowed here, or invalid params.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [this command cannot be dispatched directly; use its dedicated endpoint]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "this command cannot be dispatched directly; use its dedicated endpoint"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           description: Missing the command's permission on the node, or the container is locked.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ["action blocked: container 'db' is locked"]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "action blocked: container 'db' is locked"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1330,10 +1352,11 @@ paths:
         "404":
           description: Unknown job, or not visible to the caller.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [job not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "job not found"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1386,7 +1409,7 @@ paths:
         "403":
           $ref: "#/components/responses/AdminRequired"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     post:
       tags: [Users]
       operationId: createUser
@@ -1432,7 +1455,7 @@ paths:
               example:
                 error: email already exists
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/users/permissions-catalog:
     get:
@@ -1467,7 +1490,7 @@ paths:
         "404":
           $ref: "#/components/responses/UserNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/users/{id}:
     parameters:
@@ -1490,7 +1513,7 @@ paths:
         "404":
           $ref: "#/components/responses/UserNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     put:
       tags: [Users]
       operationId: updateUser
@@ -1533,7 +1556,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     delete:
       tags: [Users]
       operationId: deleteUser
@@ -1557,7 +1580,7 @@ paths:
         "404":
           $ref: "#/components/responses/UserNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/users/{id}/permissions:
     parameters:
@@ -1590,7 +1613,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/User"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1598,7 +1621,7 @@ paths:
         "404":
           $ref: "#/components/responses/UserNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/users/{id}/nodes/{nodeId}/permissions:
     parameters:
@@ -1640,7 +1663,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/NodePermissionGrant"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1654,7 +1677,7 @@ paths:
               example:
                 error: node not found
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     delete:
       tags: [Users]
       operationId: removeUserNodePermission
@@ -1668,7 +1691,7 @@ paths:
         "403":
           $ref: "#/components/responses/AdminRequired"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/projects:
     get:
@@ -1713,10 +1736,11 @@ paths:
         "403":
           description: Only admins can create projects.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ["forbidden: only administrators can create projects"]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "forbidden: only administrators can create projects"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1823,10 +1847,11 @@ paths:
         "404":
           description: Unknown project, or the node is not in this project.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [node not found in this project]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "node not found in this project"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1891,10 +1916,11 @@ paths:
         "400":
           description: '`user_id` missing, or a node in `node_permissions` is not in this project.'
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [node does not belong to this project]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "node does not belong to this project"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1902,10 +1928,11 @@ paths:
         "404":
           description: Unknown project, user or node.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [user not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "user not found"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1967,7 +1994,7 @@ paths:
               example:
                 error: node is not connected
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           description: This server cannot reach agents (no Redis and no gRPC server in this process).
           content:
@@ -2068,10 +2095,11 @@ paths:
         "400":
           description: Neither `container_name` nor `container_id` was given.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [container_name or container_id parameter is required]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "container_name or container_id parameter is required"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2134,10 +2162,11 @@ paths:
         "400":
           description: Malformed JSON.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [invalid request body]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid request body"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2191,10 +2220,11 @@ paths:
         "503":
           description: Log streaming is not available on this server.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [node streaming not available]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "node streaming not available"
 
   /v1/nodes/{nodeId}/files:
     parameters:
@@ -2791,10 +2821,11 @@ paths:
         "401":
           description: Missing or invalid credentials, or a ticket that is unknown, already used, expired or for another node.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-              example: "unauthorized: invalid or expired terminal ticket"
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "unauthorized: invalid or expired terminal ticket"
         "403":
           $ref: "#/components/responses/Forbidden"
 
@@ -2831,7 +2862,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/backups/config/{nodeId}/{containerName}:
     parameters:
@@ -2919,7 +2950,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/backups/records/{nodeId}/{containerName}:
     parameters:
@@ -2970,7 +3001,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
           $ref: "#/components/responses/BackupNotFound"
         "409":
@@ -2980,7 +3011,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "501":
           description: The archive is in object storage, which cannot be deleted from here yet.
           content:
@@ -3016,9 +3047,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/backups/restore/{recordId}:
     parameters:
@@ -3052,10 +3083,11 @@ paths:
         "400":
           description: The backup's configuration no longer exists.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [backup configuration missing]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "backup configuration missing"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3063,12 +3095,13 @@ paths:
         "404":
           description: No backup record with this ID.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [backup record not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "backup record not found"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/backups/download/{recordId}:
     parameters:
@@ -3091,7 +3124,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
           description: Unknown record, or the archive is not available in any location.
           content:
@@ -3115,9 +3148,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/backups/upload/{nodeId}/{recordId}:
     parameters:
@@ -3174,7 +3207,7 @@ paths:
         "404":
           $ref: "#/components/responses/BackupNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "507":
           description: The parent's backup storage is full.
           content:
@@ -3265,10 +3298,11 @@ paths:
         "400":
           description: Invalid name or malformed JSON.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ["invalid vm specifications: name must be 1-64 chars [a-zA-Z0-9_-]"]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid vm specifications: name must be 1-64 chars [a-zA-Z0-9_-]"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3276,16 +3310,17 @@ paths:
         "404":
           description: The host node does not exist.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [host node not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "host node not found"
         "409":
           description: A VM with this name already exists on the host.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -3369,10 +3404,11 @@ paths:
         "400":
           description: Missing or unsupported action.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ['unsupported action "explode"']
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "unsupported action \"explode\""
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3470,16 +3506,17 @@ paths:
         "403":
           description: Missing `node:update` on one of the nodes.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
+                $ref: "#/components/schemas/Error"
         "404":
           description: A node does not exist.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [node not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "node not found"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -3548,15 +3585,15 @@ paths:
         "403":
           description: Missing `node:update` on the node.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
+                $ref: "#/components/schemas/Error"
         "404":
           description: Unknown cluster or node.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -3577,10 +3614,11 @@ paths:
         "404":
           description: Unknown cluster, or the node is not a member.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [node is not a member of this cluster]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "node is not a member of this cluster"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -3686,10 +3724,11 @@ paths:
         "400":
           description: Malformed JSON or `replicas` below 1.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [replicas must be >= 1]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "replicas must be >= 1"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -3717,10 +3756,11 @@ paths:
         "404":
           description: Unknown cluster or service, or the service has no policy.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [no autoscaling policy found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "no autoscaling policy found"
         "500":
           $ref: "#/components/responses/InternalError"
     put:
@@ -3748,9 +3788,9 @@ paths:
         "400":
           description: Malformed JSON, or a `metric_type` other than `cpu` or `ram`.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -3828,11 +3868,11 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
-          $ref: "#/components/responses/NodeNotFoundJSON"
+          $ref: "#/components/responses/NodeIDNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/file-shares/{shareId}:
     parameters:
@@ -3879,7 +3919,7 @@ paths:
         "404":
           $ref: "#/components/responses/ShareNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     delete:
       tags: [Folder shares]
       operationId: deleteShare
@@ -3893,7 +3933,7 @@ paths:
         "404":
           $ref: "#/components/responses/ShareNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/public-shares/{shareId}/info:
     parameters:
@@ -3972,7 +4012,7 @@ paths:
                       permission:
                         $ref: "#/components/schemas/SharePermission"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           description: Wrong password.
           content:
@@ -4155,7 +4195,7 @@ paths:
                     type: string
                     description: Created folder, relative to the share.
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/ShareTokenInvalid"
         "403":
@@ -4275,13 +4315,13 @@ paths:
                   funnel_dns_name:
                     type: string
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/tailscale-funnel/routes:
     post:
@@ -4337,7 +4377,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
           description: The target node does not exist.
           content:
@@ -4345,7 +4385,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/tailscale-funnel/routes/{routeId}:
     delete:
@@ -4365,7 +4405,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
           description: Unknown route.
           content:
@@ -4373,7 +4413,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/caddy-routes/{nodeId}:
     parameters:
@@ -4436,10 +4476,11 @@ paths:
         "400":
           description: Malformed JSON, `domain` or `upstream` missing, or an invalid `tls_mode`.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ["invalid tls_mode: must be auto, internal, or http_only"]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid tls_mode: must be auto, internal, or http_only"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4475,10 +4516,11 @@ paths:
         "404":
           description: The node or the route does not exist.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [route not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "route not found"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -4681,10 +4723,11 @@ paths:
             Malformed JSON, `target_node_id` missing or an invalid `port`, an invalid hostname, or the node has
             no usable IP.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ["invalid domain: subdomain"]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid domain: subdomain"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4692,17 +4735,19 @@ paths:
             No `network:manage` on the target node, a non-admin changing the base domain, or the hostname is
             already routed to a node the caller cannot manage.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ["forbidden: domain is already routed to a node you cannot manage"]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "forbidden: domain is already routed to a node you cannot manage"
         "404":
           description: The target node does not exist.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [target node not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "target node not found"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -4729,10 +4774,11 @@ paths:
         "404":
           description: No route for this hostname.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [route not found]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "route not found"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -4775,10 +4821,11 @@ paths:
         "400":
           description: Malformed JSON or an address that is not an IP or a CIDR prefix.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ['invalid VPN address "abc"']
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid VPN address \"abc\""
         "401":
           $ref: "#/components/responses/NodeUnauthorized"
         "500":
@@ -4806,10 +4853,11 @@ paths:
         "400":
           description: Malformed JSON.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [invalid body]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid body"
         "401":
           $ref: "#/components/responses/NodeUnauthorized"
         "500":
@@ -4876,13 +4924,8 @@ paths:
                     $ref: "#/components/schemas/ExternalLog"
         "400":
           description: |
-            Malformed JSON (`text/plain` with a JSON body), or `title` missing or a `node_id` other than the
-            token's (JSON).
+            Malformed JSON, or `title` missing or a `node_id` other than the token's.
           content:
-            text/plain:
-              schema:
-                type: string
-                examples: ['{"error":"invalid json body"}']
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
@@ -4897,11 +4940,11 @@ paths:
               example:
                 error: token has been revoked
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/external-logs:
     get:
@@ -5013,7 +5056,7 @@ paths:
               example:
                 error: log entry not found
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/external-log-tokens:
     get:
@@ -5080,12 +5123,8 @@ paths:
                   ingest_url:
                     $ref: "#/components/schemas/ExternalLogIngestURL"
         "400":
-          description: Malformed JSON (`text/plain` with a JSON body) or `name` missing (JSON).
+          description: Malformed JSON or `name` missing.
           content:
-            text/plain:
-              schema:
-                type: string
-                examples: ['{"error":"invalid json body"}']
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
@@ -5094,9 +5133,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/external-log-tokens/{id}:
     delete:
@@ -5125,7 +5164,7 @@ paths:
               example:
                 error: token not found or already revoked
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/log-diagnostics/collect:
     post:
@@ -5191,9 +5230,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
-          $ref: "#/components/responses/NodeNotFoundJSON"
+          $ref: "#/components/responses/NodeIDNotFound"
         "500":
           description: The command could not be sent to the agent. The diagnostic stays `pending`.
           content:
@@ -5259,7 +5298,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/log-diagnostics/{id}:
     parameters:
@@ -5284,7 +5323,7 @@ paths:
         "404":
           $ref: "#/components/responses/LogDiagnosticNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     delete:
       tags: [Log diagnostics]
       operationId: deleteLogDiagnostic
@@ -5297,7 +5336,7 @@ paths:
         "404":
           $ref: "#/components/responses/LogDiagnosticNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/log-diagnostics/{id}/approve:
     parameters:
@@ -5317,7 +5356,7 @@ paths:
         "409":
           $ref: "#/components/responses/LogDiagnosticNotInPreview"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/log-diagnostics/{id}/reject:
     parameters:
@@ -5337,7 +5376,7 @@ paths:
         "409":
           $ref: "#/components/responses/LogDiagnosticNotInPreview"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/webhooks/github:
     post:
@@ -5400,31 +5439,35 @@ paths:
         "400":
           description: The body could not be read or is not valid JSON.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [invalid payload]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid payload"
         "401":
           description: Missing or wrong signature.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [invalid signature]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid signature"
         "500":
           description: The job could not be created.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [could not dispatch job]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "could not dispatch job"
         "503":
           description: The webhook is not configured on this instance.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: [webhook not configured]
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "webhook not configured"
 
   /v1/telegram-bots:
     get:
@@ -5600,16 +5643,14 @@ paths:
                     type: string
         "400":
           description: |
-            Missing fields (`text/plain`), or a token or chat ID that does not look valid, or Telegram did not
-            accept the message (JSON, with a fixed message; Telegram's error is only logged).
+            Missing fields, or a token or chat ID that does not look valid, or Telegram did not accept the
+            message (with a fixed message; Telegram's error is only logged).
           content:
-            text/plain:
-              schema:
-                type: string
-                examples: [bot token and chat id are required]
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+              example:
+                error: "bot token and chat id are required"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
@@ -5650,7 +5691,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           description: The event stream is not configured on this server.
           content:
@@ -5701,12 +5742,13 @@ paths:
         "200":
           $ref: "#/components/responses/SuccessTrue"
         "400":
-          description: Malformed JSON or an unknown scope. JSON body with a `text/plain` content type.
+          description: Malformed JSON or an unknown scope.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
-                examples: ['{"error":"invalid scope: must be ''alerts'', ''logs'' or ''all''"}']
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid scope: must be 'alerts', 'logs' or 'all'"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
@@ -5829,9 +5871,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/marketplace/apps/node/{nodeID}:
     get:
@@ -5861,7 +5903,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/plans:
     get:
@@ -5935,12 +5977,9 @@ paths:
                 $ref: "#/components/schemas/NodeAlertConfig"
         "400":
           description: |
-            Malformed JSON (`text/plain`), or a token or chat ID that does not look valid, or a
-            `telegram_bot_id` that is not yours (JSON).
+            Malformed JSON, or a token or chat ID that does not look valid, or a `telegram_bot_id` that is
+            not yours.
           content:
-            text/plain:
-              schema:
-                type: string
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
@@ -6000,7 +6039,7 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/alert-events:
     get:
@@ -6088,7 +6127,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/assistant/chat:
     post:
@@ -6151,7 +6190,7 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           description: The assistant is disabled or not configured.
           content:
@@ -6177,9 +6216,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     put:
       tags: [Assistant]
       operationId: saveAssistantSettings
@@ -6223,13 +6262,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/AssistantSettings"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/assistant/models:
     get:
@@ -6253,9 +6292,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "424":
           description: The provider failed (message included, for the admin to fix the settings). Not `502`, which Cloudflare would replace with its own page.
           content:
@@ -6287,7 +6326,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     post:
       tags: [Connectors]
       operationId: createConnector
@@ -6318,7 +6357,7 @@ paths:
         "409":
           $ref: "#/components/responses/ConnectorNameExists"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/SecretsNotConfigured"
 
@@ -6370,7 +6409,7 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "424":
           $ref: "#/components/responses/ConnectorUpstreamError"
         "503":
@@ -6396,7 +6435,7 @@ paths:
         "404":
           $ref: "#/components/responses/ConnectorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     put:
       tags: [Connectors]
       operationId: updateConnector
@@ -6436,7 +6475,7 @@ paths:
         "409":
           $ref: "#/components/responses/ConnectorNameExists"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/SecretsNotConfigured"
     delete:
@@ -6452,7 +6491,7 @@ paths:
         "404":
           $ref: "#/components/responses/ConnectorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/connectors/{id}/run:
     parameters:
@@ -6501,7 +6540,7 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "424":
           $ref: "#/components/responses/ConnectorUpstreamError"
         "503":
@@ -6540,7 +6579,7 @@ paths:
         "404":
           $ref: "#/components/responses/ConnectorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/connector-variables:
     get:
@@ -6562,7 +6601,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     post:
       tags: [Connectors]
       operationId: createConnectorVariable
@@ -6591,7 +6630,7 @@ paths:
         "409":
           $ref: "#/components/responses/ConnectorVariableConflict"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/SecretsNotConfigured"
 
@@ -6615,7 +6654,7 @@ paths:
         "404":
           $ref: "#/components/responses/ConnectorVariableNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     put:
       tags: [Connectors]
       operationId: updateConnectorVariable
@@ -6647,7 +6686,7 @@ paths:
         "409":
           $ref: "#/components/responses/ConnectorVariableConflict"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/SecretsNotConfigured"
     delete:
@@ -6665,7 +6704,7 @@ paths:
         "409":
           $ref: "#/components/responses/ConnectorVariableConflict"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
 
   /v1/connector-groups:
@@ -6686,7 +6725,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     post:
       tags: [Connectors]
       operationId: createConnectorGroup
@@ -6716,7 +6755,7 @@ paths:
         "409":
           $ref: "#/components/responses/ConnectorGroupConflict"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/SecretsNotConfigured"
 
@@ -6740,7 +6779,7 @@ paths:
         "404":
           $ref: "#/components/responses/ConnectorGroupNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     put:
       tags: [Connectors]
       operationId: updateConnectorGroup
@@ -6772,7 +6811,7 @@ paths:
         "409":
           $ref: "#/components/responses/ConnectorGroupConflict"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/SecretsNotConfigured"
     delete:
@@ -6788,7 +6827,7 @@ paths:
         "404":
           $ref: "#/components/responses/ConnectorGroupNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
   /v1/service-monitors:
     get:
       tags: [Service monitors]
@@ -6812,13 +6851,13 @@ paths:
                 items:
                   $ref: "#/components/schemas/ServiceMonitor"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     post:
       tags: [Service monitors]
       operationId: createServiceMonitor
@@ -6846,9 +6885,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/service-monitors/{id}:
     parameters:
@@ -6879,11 +6918,11 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
           $ref: "#/components/responses/MonitorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     delete:
       tags: [Service monitors]
       operationId: deleteServiceMonitor
@@ -6895,11 +6934,11 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
           $ref: "#/components/responses/MonitorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/service-monitors/{id}/check:
     parameters:
@@ -6926,7 +6965,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ForbiddenJSON"
+          $ref: "#/components/responses/ResourceForbidden"
         "404":
           $ref: "#/components/responses/MonitorNotFound"
         "409":
@@ -6938,7 +6977,7 @@ paths:
               example:
                 error: node is offline
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/service-monitors/{id}/history:
     parameters:
@@ -6970,7 +7009,7 @@ paths:
         "404":
           $ref: "#/components/responses/MonitorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/service-monitors/{id}/stats:
     parameters:
@@ -6992,13 +7031,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ServiceMonitorStats"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/MonitorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/service-monitors/{id}/incidents:
     parameters:
@@ -7022,13 +7061,13 @@ paths:
                 items:
                   $ref: "#/components/schemas/ServiceMonitorIncident"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/MonitorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/service-monitors/{id}/autoheal-events:
     parameters:
@@ -7053,13 +7092,13 @@ paths:
                 items:
                   $ref: "#/components/schemas/ServiceAutoHealEvent"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/MonitorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/service-monitors/{id}/uptime:
     parameters:
@@ -7098,7 +7137,7 @@ paths:
         "404":
           $ref: "#/components/responses/MonitorNotFound"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/scheduled-tasks:
     get:
@@ -7244,7 +7283,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
     put:
       tags: [Reports]
       operationId: setReportSettings
@@ -7264,11 +7303,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/ReportSettings"
         "400":
-          $ref: "#/components/responses/BadRequestJSON"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
 
   /v1/reports/node-status/trigger:
     post:
@@ -7302,7 +7341,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalErrorJSON"
+          $ref: "#/components/responses/InternalError"
         "503":
           description: The API has no Redis queue to deliver reports.
           content:
@@ -7627,17 +7666,19 @@ components:
     ScheduledTaskNotFound:
       description: Unknown task, or one the caller did not create.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [not found]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "not found"
     ScheduledTaskBadRequest:
       description: Missing fields, a command not allowed (see `POST /v1/jobs`) or an invalid schedule.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: ["invalid task data: interval_seconds must be > 0"]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "invalid task data: interval_seconds must be > 0"
     ShareNotFound:
       description: Unknown or revoked share (or one the caller cannot manage).
       content:
@@ -7669,24 +7710,27 @@ components:
     VMNotFound:
       description: No VM with this ID.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [vm not found]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "vm not found"
     ClusterNotFound:
       description: Unknown cluster or service, or one the caller cannot manage.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [cluster not found]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "cluster not found"
     ClusterBadRequest:
       description: Malformed JSON, missing fields, invalid role, or a node without a VPN IP.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [node does not have an active VPN IP]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "node does not have an active VPN IP"
     FileError:
       description: Invalid path (400), not found (404) or already exists (409).
       content:
@@ -7714,17 +7758,19 @@ components:
     ProjectNotFound:
       description: No project with this ID.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [project not found]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "project not found"
     NameRequired:
       description: Malformed JSON or `name` missing.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [name is required]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "name is required"
     AdminRequired:
       description: The operation requires the global `admin` role.
       content:
@@ -7750,18 +7796,20 @@ components:
     Forbidden:
       description: The caller lacks the permission this operation needs on the node, or the node does not exist.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [forbidden]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "forbidden"
     NodeUnauthorized:
       description: Missing, malformed, unknown or revoked node token.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [node token revoked]
-    BadRequestJSON:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "node token revoked"
+    BadRequest:
       description: Malformed request body or parameters.
       content:
         application/json:
@@ -7769,7 +7817,7 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: invalid request body
-    ForbiddenJSON:
+    ResourceForbidden:
       description: The caller lacks the permission this operation needs on the resource.
       content:
         application/json:
@@ -7777,7 +7825,7 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: forbidden
-    NodeNotFoundJSON:
+    NodeIDNotFound:
       description: No node with this ID.
       content:
         application/json:
@@ -7785,40 +7833,38 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: node not found
-    InternalErrorJSON:
+    BadJSON:
+      description: The request body is not valid JSON.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "bad json"
+    SessionRequired:
+      description: The request used a personal API token; this operation requires a session login.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "this action requires a session login, not an api token"
+    Unauthorized:
+      description: Missing, invalid or expired access token.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "token expired"
+    InternalError:
       description: Unexpected server error.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
-    BadJSON:
-      description: The request body is not valid JSON.
-      content:
-        text/plain:
-          schema:
-            type: string
-            examples: [bad json]
-    SessionRequired:
-      description: The request used a personal API token; this operation requires a session login.
-      content:
-        text/plain:
-          schema:
-            type: string
-            examples: ["this action requires a session login, not an api token"]
-    Unauthorized:
-      description: Missing, invalid or expired access token.
-      content:
-        text/plain:
-          schema:
-            type: string
-            examples: [token expired]
-    InternalError:
-      description: Unexpected server error.
-      content:
-        text/plain:
-          schema:
-            type: string
-            examples: [internal error]
+          example:
+            error: "internal error"
     TooManyRequests:
       description: Rate limit exceeded.
       headers:
@@ -7838,31 +7884,35 @@ components:
         The node does not exist. The node permission check runs first, so only callers allowed on every node
         (admins) get `404`; others get `403`.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [node not found]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "node not found"
     CloudflareAdminOnly:
       description: Only global admins can change the tunnel.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: ["forbidden: admin only"]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "forbidden: admin only"
     CloudflareProcessError:
       description: cloudflared could not be downloaded or started. The cause is only in the API logs.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [could not start the quick tunnel]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "could not start the quick tunnel"
     CloudflareInvalidDomain:
       description: Malformed JSON or an invalid hostname.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: ["invalid domain: base_domain"]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "invalid domain: base_domain"
     SuccessTrue:
       description: Done.
       content:
@@ -7872,10 +7922,11 @@ components:
     ExternalLogInternalError:
       description: Unexpected server error.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: ['{"error":"could not fetch external logs"}']
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "could not fetch external logs"
     LogDiagnosticNotFound:
       description: The diagnostic does not exist or is not yours.
       content:
@@ -7894,13 +7945,8 @@ components:
             error: diagnostic is not awaiting review
     TelegramBotBadRequest:
       description: |
-        Malformed JSON or a required field missing (`text/plain`), or a token or chat ID that does not look
-        valid (JSON).
+        Malformed JSON or a required field missing, or a token or chat ID that does not look valid.
       content:
-        text/plain:
-          schema:
-            type: string
-            examples: [invalid request body]
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
@@ -7909,17 +7955,19 @@ components:
     TelegramBotNotFound:
       description: The bot does not exist or is not yours.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: [telegram bot not found]
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "telegram bot not found"
     NotificationInternalError:
-      description: Unexpected server error. JSON body with a `text/plain` content type.
+      description: Unexpected server error.
       content:
-        text/plain:
+        application/json:
           schema:
-            type: string
-            examples: ['{"error":"failed to get notifications summary"}']
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "failed to get notifications summary"
     Usage:
       description: |
         Your usage. A counter that cannot be read is reported as 0, so this endpoint does not fail on database

@@ -119,13 +119,13 @@ func (h *ExternalLogHandler) UserTokenRoutes() chi.Router {
 func (h *ExternalLogHandler) IngestLog(w http.ResponseWriter, r *http.Request) {
 	token := middleware.GetExternalLogToken(r.Context())
 	if token == nil {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var input node.IngestLogInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
 
@@ -163,7 +163,7 @@ func (h *ExternalLogHandler) IngestLog(w http.ResponseWriter, r *http.Request) {
 func (h *ExternalLogHandler) ListLogs(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -208,7 +208,7 @@ func (h *ExternalLogHandler) ListLogs(w http.ResponseWriter, r *http.Request) {
 
 	logs, total, err := h.service.ListLogs(r.Context(), claims.UserID, filter, limit, offset)
 	if err != nil {
-		http.Error(w, `{"error":"could not fetch external logs"}`, http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch external logs")
 		return
 	}
 
@@ -223,13 +223,13 @@ func (h *ExternalLogHandler) ListLogs(w http.ResponseWriter, r *http.Request) {
 func (h *ExternalLogHandler) DeleteLog(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	logID := chi.URLParam(r, "id")
 	if logID == "" {
-		http.Error(w, `{"error":"missing log id"}`, http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "missing log id")
 		return
 	}
 
@@ -246,12 +246,12 @@ func (h *ExternalLogHandler) DeleteLog(w http.ResponseWriter, r *http.Request) {
 func (h *ExternalLogHandler) ClearLogs(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	if err := h.service.ClearLogs(r.Context(), claims.UserID); err != nil {
-		http.Error(w, `{"error":"could not clear logs"}`, http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not clear logs")
 		return
 	}
 
@@ -263,13 +263,13 @@ func (h *ExternalLogHandler) ClearLogs(w http.ResponseWriter, r *http.Request) {
 func (h *ExternalLogHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	tokens, err := h.service.ListTokens(r.Context(), claims.UserID)
 	if err != nil {
-		http.Error(w, `{"error":"could not fetch tokens"}`, http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch tokens")
 		return
 	}
 
@@ -284,13 +284,13 @@ func (h *ExternalLogHandler) ListTokens(w http.ResponseWriter, r *http.Request) 
 func (h *ExternalLogHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var input node.CreateTokenInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
 	if input.NodeID != nil {
@@ -323,13 +323,13 @@ func (h *ExternalLogHandler) CreateToken(w http.ResponseWriter, r *http.Request)
 func (h *ExternalLogHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	tokenID := chi.URLParam(r, "id")
 	if tokenID == "" {
-		http.Error(w, `{"error":"missing token id"}`, http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "missing token id")
 		return
 	}
 

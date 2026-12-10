@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"io"
 	"log"
 	"net/http"
@@ -111,11 +112,11 @@ func (h *BackupHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermBackupsRead); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -132,7 +133,7 @@ func (h *BackupHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		http.Error(w, "failed to fetch backup config", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to fetch backup config")
 		return
 	}
 
@@ -155,7 +156,7 @@ type upsertConfigRequest struct {
 func (h *BackupHandler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -163,13 +164,13 @@ func (h *BackupHandler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 	containerName := chi.URLParam(r, "containerName")
 
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermBackupsManage); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	var req upsertConfigRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -270,17 +271,17 @@ func (h *BackupHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermBackupsRead); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	recs, err := h.backupSvc.ListRecordsByContainer(nodeID, containerName)
 	if err != nil {
-		http.Error(w, "failed to fetch backup records", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to fetch backup records")
 		return
 	}
 
@@ -377,25 +378,25 @@ func (h *BackupHandler) RunManualBackup(w http.ResponseWriter, r *http.Request) 
 func (h *BackupHandler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	recordID := chi.URLParam(r, "recordId")
 	rec, err := h.backupSvc.GetRecordByID(recordID)
 	if err != nil || rec == nil {
-		http.Error(w, "backup record not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "backup record not found")
 		return
 	}
 
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, rec.NodeID, identity.PermBackupsRestore); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	restoreRec, jobID, err := h.runner.Restore(claims.UserID, rec, h.agentAPIURL(r))
 	if errors.Is(err, apps.ErrBackupConfigMissing) {
-		http.Error(w, "backup configuration missing", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "backup configuration missing")
 		return
 	}
 	if err != nil {

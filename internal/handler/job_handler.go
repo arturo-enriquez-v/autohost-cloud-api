@@ -6,6 +6,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"strings"
@@ -64,28 +65,28 @@ type dispatchJobRequest struct {
 func (h *JobHandler) Dispatch(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req dispatchJobRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.NodeID == "" || req.CommandName == "" {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	// Only allow-listed commands can be dispatched directly, each with its own required permission.
 	requiredPerm, policyErr := jobs.ResolveUserJobPermission(req.CommandName, req.Params)
 	if policyErr != nil {
-		http.Error(w, policyErr.Error(), http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, policyErr.Error())
 		return
 	}
 	if h.rbacSvc == nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, req.NodeID, requiredPerm); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -95,7 +96,7 @@ func (h *JobHandler) Dispatch(w http.ResponseWriter, r *http.Request) {
 		if len(parts) >= 3 && (parts[1] == "start" || parts[1] == "stop" || parts[1] == "restart" || parts[1] == "remove") {
 			containerName := strings.Join(parts[2:], ".")
 			if h.containerSettingSvc != nil && h.containerSettingSvc.IsContainerLocked(r.Context(), req.NodeID, containerName) {
-				http.Error(w, fmt.Sprintf("action blocked: container '%s' is locked", containerName), http.StatusForbidden)
+				response.RespondError(w, http.StatusForbidden, fmt.Sprintf("action blocked: container '%s' is locked", containerName))
 				return
 			}
 		}
@@ -110,7 +111,7 @@ func (h *JobHandler) Dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("[ERROR] dispatch job: %v", err)
-		http.Error(w, "could not create job", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not create job")
 		return
 	}
 
@@ -136,27 +137,27 @@ func (h *JobHandler) Dispatch(w http.ResponseWriter, r *http.Request) {
 func (h *JobHandler) GetJob(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	id := chi.URLParam(r, "id")
 	j, err := h.jobService.GetByID(id)
 	if err != nil {
 		if err == jobs.ErrJobNotFound {
-			http.Error(w, "job not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "job not found")
 			return
 		}
-		http.Error(w, "could not get job", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not get job")
 		return
 	}
 	// Job output can contain sensitive data: require jobs:read on the job's node.
 	// Respond 404 (not 403) so job IDs of other tenants cannot be probed.
 	if h.rbacSvc == nil {
-		http.Error(w, "job not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "job not found")
 		return
 	}
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, j.NodeID, identity.PermJobsRead); err != nil || !ok {
-		http.Error(w, "job not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "job not found")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -169,17 +170,17 @@ func (h *JobHandler) ListByNode(w http.ResponseWriter, r *http.Request) {
 	nodeID := chi.URLParam(r, "nodeID")
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermJobsRead); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	jobs, err := h.jobService.ListByNode(nodeID)
 	if err != nil {
 		log.Printf("[ERROR] list jobs: %v", err)
-		http.Error(w, "could not list jobs", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not list jobs")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

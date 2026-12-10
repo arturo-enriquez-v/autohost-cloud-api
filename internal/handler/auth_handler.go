@@ -54,7 +54,7 @@ func (h *AuthHandler) GetSetupStatus(w http.ResponseWriter, r *http.Request) {
 	status, err := h.service.GetSetupStatus()
 	if err != nil {
 		log.Printf("[AUTH] GetSetupStatus error: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	response.RespondJSON(w, http.StatusOK, status)
@@ -69,26 +69,26 @@ type creds struct {
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	var in creds
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "bad json")
 		return
 	}
 
 	if in.Email == "" || in.Password == "" {
-		http.Error(w, "email and password required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "email and password required")
 		return
 	}
 
 	pair, err := h.service.RegisterAndIssue(in.Email, in.Name, in.Password, r.UserAgent(), clientIP(r))
 	if errors.Is(err, identity.ErrRegistrationDisabled) {
-		http.Error(w, "public registration is disabled on this server", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "public registration is disabled on this server")
 		return
 	}
 	if errors.Is(err, identity.ErrUserAlreadyExists) {
-		http.Error(w, "email already exists", http.StatusConflict)
+		response.RespondError(w, http.StatusConflict, "email already exists")
 		return
 	}
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -102,7 +102,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	var in creds
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "bad json")
 		return
 	}
 	// Per-account budget: stops password guessing on one account even when the attacker rotates IPs.
@@ -113,15 +113,15 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	pair, err := h.service.LoginAndIssue(in.Email, in.Password, r.UserAgent(), clientIP(r))
 	if errors.Is(err, identity.ErrUserDeactivated) {
-		http.Error(w, "user account is deactivated", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "user account is deactivated")
 		return
 	}
 	if errors.Is(err, identity.ErrInvalidCredentials) {
-		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -133,17 +133,17 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		RefreshToken string `json:"refresh_token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.RefreshToken == "" {
-		http.Error(w, "no refresh", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "no refresh")
 		return
 	}
 
 	pair, err := h.service.RefreshTokens(body.RefreshToken, r.UserAgent(), clientIP(r))
 	if errors.Is(err, identity.ErrInvalidRefreshToken) {
-		http.Error(w, "invalid or expired refresh token", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "invalid or expired refresh token")
 		return
 	}
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -163,7 +163,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -222,19 +222,19 @@ type updateProfileReq struct {
 func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req updateProfileReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	user, err := h.service.UpdateProfile(claims.UserID, req.Name, req.AvatarURL)
 	if err != nil || user == nil {
-		http.Error(w, "could not update profile", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not update profile")
 		return
 	}
 
@@ -279,18 +279,18 @@ func (h *AuthHandler) OAuthGoogle(w http.ResponseWriter, r *http.Request) {
 		IDToken string `json:"id_token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.IDToken == "" {
-		http.Error(w, "id_token required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "id_token required")
 		return
 	}
 
 	pair, err := h.service.OAuthLoginAndIssue(body.IDToken, r.UserAgent(), clientIP(r))
 	if errors.Is(err, identity.ErrRegistrationDisabled) {
-		http.Error(w, "public registration is disabled on this server", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "public registration is disabled on this server")
 		return
 	}
 	if err != nil {
 		log.Printf("[AUTH] OAuthGoogle error: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 

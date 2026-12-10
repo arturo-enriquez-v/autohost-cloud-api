@@ -6,6 +6,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net"
 	"net/http"
@@ -68,7 +69,7 @@ type enrollTokenResponse struct {
 func (h *EnrollmentHandler) CreateEnrollToken(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -76,7 +77,7 @@ func (h *EnrollmentHandler) CreateEnrollToken(w http.ResponseWriter, r *http.Req
 	plainToken, hash, err := platform.GenerateEnrollToken()
 	if err != nil {
 		log.Printf("[ERROR] generate enroll token: %v", err)
-		http.Error(w, "could not generate token", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not generate token")
 		return
 	}
 
@@ -86,11 +87,11 @@ func (h *EnrollmentHandler) CreateEnrollToken(w http.ResponseWriter, r *http.Req
 	// Guardar en BD (guardamos el hash, no el token plano)
 	if err := h.service.CreateEnrollToken(hash, claims.UserID, expiresAt); err != nil {
 		if err == node.ErrInvalidEnrollTokenData {
-			http.Error(w, "invalid token data", http.StatusBadRequest)
+			response.RespondError(w, http.StatusBadRequest, "invalid token data")
 			return
 		}
 		log.Printf("[ERROR] create enroll token: %v", err)
-		http.Error(w, "could not create token", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not create token")
 		return
 	}
 
@@ -137,12 +138,12 @@ func (h *EnrollmentHandler) EnrollNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "bad json")
 		return
 	}
 
 	if req.EnrollToken == "" {
-		http.Error(w, "missing enroll_token", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "missing enroll_token")
 		return
 	}
 
@@ -150,17 +151,17 @@ func (h *EnrollmentHandler) EnrollNode(w http.ResponseWriter, r *http.Request) {
 
 	enroll, err := h.service.FindEnrollTokenByHash(hash)
 	if err != nil {
-		http.Error(w, "invalid token", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "invalid token")
 		return
 	}
 
 	if enroll.ConsumedAt != nil {
-		http.Error(w, "token already used", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "token already used")
 		return
 	}
 
 	if time.Now().After(enroll.ExpiresAt) {
-		http.Error(w, "token expired", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "token expired")
 		return
 	}
 
@@ -168,11 +169,11 @@ func (h *EnrollmentHandler) EnrollNode(w http.ResponseWriter, r *http.Request) {
 	// that decides which of several concurrent requests with the same token wins.
 	if err := h.service.MarkTokenAsUsed(enroll.Token, time.Now()); err != nil {
 		if errors.Is(err, node.ErrEnrollTokenAlreadyUsed) {
-			http.Error(w, "token already used", http.StatusUnauthorized)
+			response.RespondError(w, http.StatusUnauthorized, "token already used")
 			return
 		}
 		log.Printf("[ERROR] enroll: consume token: %v", err)
-		http.Error(w, "could not validate token", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not validate token")
 		return
 	}
 
@@ -203,21 +204,21 @@ func (h *EnrollmentHandler) EnrollNode(w http.ResponseWriter, r *http.Request) {
 	createdNode, err := h.nodeService.Register(node)
 	if err != nil {
 		log.Printf("[ERROR] enroll: failed to register node: %v", err)
-		http.Error(w, "failed to create node", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to create node")
 		return
 	}
 
 	plainToken, hashToken, err := platform.GenerateTokenApi()
 	if err != nil {
 		log.Printf("[ERROR] enroll: failed to generate api token: %v", err)
-		http.Error(w, "failed to generate api token", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to generate api token")
 		return
 	}
 
 	err = h.nodeTokenService.CreateNodeToken(createdNode.ID, hashToken)
 	if err != nil {
 		log.Printf("[ERROR] enroll: failed to save api token: %v", err)
-		http.Error(w, "failed to save api token", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to save api token")
 		return
 	}
 
@@ -241,7 +242,7 @@ func (h *EnrollmentHandler) EnrollNode(w http.ResponseWriter, r *http.Request) {
 			clientCert, err := h.pki.SignClientCSR([]byte(req.CSRPEM), createdNode.ID)
 			if err != nil {
 				log.Printf("[ERROR] sign client CSR for node %s: %v", createdNode.ID, err)
-				http.Error(w, "failed to sign client certificate", http.StatusBadRequest)
+				response.RespondError(w, http.StatusBadRequest, "failed to sign client certificate")
 				return
 			}
 			respPayload["ca_cert"] = h.pki.CACertPEM()
@@ -250,7 +251,7 @@ func (h *EnrollmentHandler) EnrollNode(w http.ResponseWriter, r *http.Request) {
 			clientCert, clientKey, err := h.pki.IssueClientCert(createdNode.ID)
 			if err != nil {
 				log.Printf("[ERROR] issue client cert for node %s: %v", createdNode.ID, err)
-				http.Error(w, "failed to issue client certificate", http.StatusInternalServerError)
+				response.RespondError(w, http.StatusInternalServerError, "failed to issue client certificate")
 				return
 			}
 			respPayload["ca_cert"] = h.pki.CACertPEM()
@@ -337,11 +338,11 @@ var renewCertLimiter = middleware.NewRateLimiter(10, time.Hour)
 func (h *EnrollmentHandler) RenewClientCert(w http.ResponseWriter, r *http.Request) {
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil || nodeToken.NodeID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if h.pki == nil || !platform.IsGRPCTLSEnabled() {
-		http.Error(w, "mTLS is not enabled on this server", http.StatusConflict)
+		response.RespondError(w, http.StatusConflict, "mTLS is not enabled on this server")
 		return
 	}
 	if ok, retry := renewCertLimiter.Allow("node:" + nodeToken.NodeID); !ok {
@@ -353,7 +354,7 @@ func (h *EnrollmentHandler) RenewClientCert(w http.ResponseWriter, r *http.Reque
 		CSRPEM string `json:"csr_pem"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.CSRPEM) == "" {
-		http.Error(w, "csr_pem is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "csr_pem is required")
 		return
 	}
 
@@ -361,7 +362,7 @@ func (h *EnrollmentHandler) RenewClientCert(w http.ResponseWriter, r *http.Reque
 	certPEM, err := h.pki.SignClientCSRWithTTL([]byte(req.CSRPEM), nodeToken.NodeID, ttl)
 	if err != nil {
 		log.Printf("[WARN] renew client cert for node %s: %v", nodeToken.NodeID, err)
-		http.Error(w, "invalid certificate signing request", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid certificate signing request")
 		return
 	}
 	log.Printf("[PKI] renewed client certificate for node %s (valid %s)", nodeToken.NodeID, ttl)

@@ -6,6 +6,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"time"
@@ -99,7 +100,7 @@ type sseContainerList struct {
 func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -108,11 +109,11 @@ func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.R
 	// Verify the user has containers:read permission on the node.
 	n, err := h.nodeSvc.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
 	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermContainersRead) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -124,7 +125,7 @@ func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.R
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 
@@ -239,18 +240,18 @@ func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.R
 func (h *NodeContainerHandler) getContainerMetrics(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 	n, err := h.nodeSvc.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
 	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermContainersRead) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -264,7 +265,7 @@ func (h *NodeContainerHandler) getContainerMetrics(w http.ResponseWriter, r *htt
 	}
 
 	if containerName == "" && containerID == "" {
-		http.Error(w, "container_name or container_id parameter is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "container_name or container_id parameter is required")
 		return
 	}
 
@@ -297,7 +298,7 @@ func (h *NodeContainerHandler) getContainerMetrics(w http.ResponseWriter, r *htt
 	})
 	if err != nil {
 		log.Printf("[ERROR] fetch container metrics history: %v", err)
-		http.Error(w, "could not fetch container metrics history", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch container metrics history")
 		return
 	}
 
@@ -317,7 +318,7 @@ type updateContainerSettingsRequest struct {
 func (h *NodeContainerHandler) getContainerSettings(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -325,24 +326,24 @@ func (h *NodeContainerHandler) getContainerSettings(w http.ResponseWriter, r *ht
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermContainersRead) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
 
 	if h.settingSvc == nil {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 
 	settings, err := h.settingSvc.GetByNodeID(r.Context(), nodeID)
 	if err != nil {
 		log.Printf("[ERROR] get container settings for node %s: %v", nodeID, err)
-		http.Error(w, "could not fetch container settings", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch container settings")
 		return
 	}
 
@@ -353,7 +354,7 @@ func (h *NodeContainerHandler) getContainerSettings(w http.ResponseWriter, r *ht
 func (h *NodeContainerHandler) updateContainerSettings(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -361,30 +362,30 @@ func (h *NodeContainerHandler) updateContainerSettings(w http.ResponseWriter, r 
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermContainersSettings) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
 
 	if h.settingSvc == nil {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 
 	var req updateContainerSettingsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	saved, err := h.settingSvc.Save(r.Context(), nodeID, req.SortOrder, req.LockedContainers)
 	if err != nil {
 		log.Printf("[ERROR] update container settings for node %s: %v", nodeID, err)
-		http.Error(w, "could not save container settings", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not save container settings")
 		return
 	}
 

@@ -5,6 +5,7 @@ package handler
 
 import (
 	"encoding/json"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"net/http"
 	"strconv"
 	"time"
@@ -50,7 +51,7 @@ type listAlertsResponse struct {
 func (h *AlertEventHandler) List(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -88,7 +89,7 @@ func (h *AlertEventHandler) List(w http.ResponseWriter, r *http.Request) {
 	filter.VisibleNodeIDs = h.access.visibleNodeIDs(r.Context(), claims.UserID)
 	events, total, err := h.service.ListFiltered(claims.UserID, filter, limit, offset)
 	if err != nil {
-		http.Error(w, "could not fetch alert events", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch alert events")
 		return
 	}
 

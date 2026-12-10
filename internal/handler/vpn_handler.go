@@ -5,6 +5,7 @@ package handler
 
 import (
 	"encoding/json"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 
@@ -38,7 +39,7 @@ func (h *VPNHandler) Routes(nodeAuthMiddleware func(http.Handler) http.Handler) 
 func (h *VPNHandler) UpdateVPNStatus(w http.ResponseWriter, r *http.Request) {
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -46,20 +47,20 @@ func (h *VPNHandler) UpdateVPNStatus(w http.ResponseWriter, r *http.Request) {
 		IPVPN string `json:"ip_vpn"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	ipVPN, err := normalizeVPNAddress(req.IPVPN)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	req.IPVPN = ipVPN
 
 	if err := h.nodeSvc.UpdateVPNIP(nodeToken.NodeID, req.IPVPN); err != nil {
 		log.Printf("[ERROR] update vpn ip for node %s: %v", nodeToken.NodeID, err)
-		http.Error(w, "could not update vpn status", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not update vpn status")
 		return
 	}
 

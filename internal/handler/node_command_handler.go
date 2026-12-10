@@ -6,6 +6,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 
@@ -61,13 +62,13 @@ type registerCommandRequest struct {
 func (h *NodeCommandHandler) Register(w http.ResponseWriter, r *http.Request) {
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req registerCommandRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -81,12 +82,12 @@ func (h *NodeCommandHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	saved, err := h.service.Register(cmd)
 	if errors.Is(err, jobs.ErrInvalidCommandData) {
-		http.Error(w, "name is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "name is required")
 		return
 	}
 	if err != nil {
 		log.Printf("[ERROR] register node command: %v", err)
-		http.Error(w, "could not register command", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not register command")
 		return
 	}
 
@@ -100,14 +101,14 @@ func (h *NodeCommandHandler) Register(w http.ResponseWriter, r *http.Request) {
 func (h *NodeCommandHandler) ListForNode(w http.ResponseWriter, r *http.Request) {
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	cmds, err := h.service.ListByNode(nodeToken.NodeID)
 	if err != nil {
 		log.Printf("[ERROR] list node commands: %v", err)
-		http.Error(w, "could not list commands", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not list commands")
 		return
 	}
 
@@ -121,17 +122,17 @@ func (h *NodeCommandHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil || nodeToken.NodeID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	// A node may only delete its own registered commands.
 	if err := h.service.DeleteForNode(id, nodeToken.NodeID); err != nil {
 		if err == jobs.ErrCommandNotFound {
-			http.Error(w, "command not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "command not found")
 			return
 		}
 		log.Printf("[ERROR] delete node command: %v", err)
-		http.Error(w, "could not delete command", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not delete command")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -143,17 +144,17 @@ func (h *NodeCommandHandler) ListByNodeID(w http.ResponseWriter, r *http.Request
 	nodeID := chi.URLParam(r, "nodeID")
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermJobsRead); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	cmds, err := h.service.ListByNode(nodeID)
 	if err != nil {
 		log.Printf("[ERROR] list commands by nodeID: %v", err)
-		http.Error(w, "could not list commands", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not list commands")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -84,7 +84,7 @@ func TestJobHandler_Dispatch_LockedContainer(t *testing.T) {
 		t.Fatalf("expected status 403 Forbidden, got %d. Body: %s", rec.Code, rec.Body.String())
 	}
 
-	expectedMsg := "action blocked: container 'production-db' is locked\n"
+	expectedMsg := `{"error":"action blocked: container 'production-db' is locked"}` + "\n"
 	if rec.Body.String() != expectedMsg {
 		t.Fatalf("expected body %q, got %q", expectedMsg, rec.Body.String())
 	}

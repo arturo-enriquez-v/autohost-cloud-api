@@ -4,6 +4,7 @@
 package server
 
 import (
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"os"
@@ -71,6 +72,13 @@ type RouterParams struct {
 // NewRouter construye el mux de Chi
 func NewRouter(p RouterParams) *chi.Mux {
 	r := chi.NewRouter()
+	// Unknown routes and methods answer JSON like every other error (chi's default is plain text).
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		response.RespondError(w, http.StatusNotFound, "not found")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		response.RespondError(w, http.StatusMethodNotAllowed, "method not allowed")
+	})
 
 	if p.RBACService != nil {
 		if p.AuthHandler != nil {

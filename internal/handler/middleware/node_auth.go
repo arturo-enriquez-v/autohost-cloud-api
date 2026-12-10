@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"context"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"strings"
@@ -24,14 +25,14 @@ func NodeAuth(nodeTokenService *node.NodeTokenService) func(http.Handler) http.H
 			authz := r.Header.Get("Authorization")
 			parts := strings.SplitN(authz, " ", 2)
 			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-				http.Error(w, "invalid Authorization header", http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "invalid Authorization header")
 				return
 			}
 			plainToken := parts[1]
 
 			// Validar formato del token
 			if !strings.HasPrefix(plainToken, platform.TokenApiPrefix) {
-				http.Error(w, "invalid node token format", http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "invalid node token format")
 				return
 			}
 
@@ -42,13 +43,13 @@ func NodeAuth(nodeTokenService *node.NodeTokenService) func(http.Handler) http.H
 			nodeToken, err := nodeTokenService.FindNodeTokenByHash(tokenHash)
 			if err != nil {
 				log.Printf("[NODE_AUTH] token not found: %v", err)
-				http.Error(w, "invalid node token", http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "invalid node token")
 				return
 			}
 
 			// Verificar que no esté revocado
 			if nodeToken.RevokedAt != nil {
-				http.Error(w, "node token revoked", http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "node token revoked")
 				return
 			}
 

@@ -58,8 +58,8 @@ Los handlers no hablan con la BD directamente.
   ID del cuerpo o de la URL sin comprobar el dueño (IDOR).
 - **Errores**: no devolver `err.Error()` de errores internos al cliente; loguear con `log.Printf("[ERROR] ...")`
   y responder un mensaje fijo. Distinguir 400 / 403 / 404 / 409 / 500 con `errors.Is` sobre errores
-  centinela del `core`. En código nuevo, errores JSON con `response.RespondError` (`{"error": "..."}`);
-  el código antiguo usa `http.Error` en texto plano y se migra poco a poco.
+  centinela del `core`. Todos los errores son JSON con `response.RespondError` (`{"error": "..."}`),
+  también en middlewares; no usar `http.Error`, que responde texto plano.
 - **Entrada**: validar en el handler (o en `input_validation.go`) antes de llegar al servicio; el body ya está
   limitado a 2 MB salvo subidas.
 - **Agentes**: las rutas de agente usan el middleware de token de nodo y toman el nodo del token, nunca del
@@ -72,9 +72,9 @@ spec documenta una que ya no existe, y `TestOpenAPIRefsResolve` comprueba los `$
 un endpoint, actualizar la spec en el mismo commit.
 
 Estilo de la spec: descripciones cortas en inglés que dicen el permiso necesario y los efectos; documentar
-los códigos y el formato de error reales (texto plano o JSON) aunque sean incoherentes, y anotar la
-incoherencia en PENDIENTES; reutilizar `components/responses` (`Unauthorized`, `Forbidden`, `NodeNotFound`,
-`InternalError`, `*JSON`...) y `components/parameters`; `operationId` en camelCase y único; los strings con
+los códigos de error reales, con el esquema `Error` y un `example` con el mensaje; reutilizar
+`components/responses` (`Unauthorized`, `Forbidden`, `NodeNotFound`, `InternalError`, `BadRequest`...) y
+`components/parameters`; `operationId` en camelCase y único; los strings con
 `: ` o que empiezan por `` ` `` van entre comillas.
 
 ## gRPC

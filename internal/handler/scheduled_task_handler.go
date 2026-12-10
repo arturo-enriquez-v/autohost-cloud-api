@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 
@@ -48,14 +49,14 @@ func (h *ScheduledTaskHandler) Routes() chi.Router {
 func (h *ScheduledTaskHandler) List(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	tasks, err := h.service.ListByUserID(claims.UserID)
 	if err != nil {
 		log.Printf("[ERROR] list scheduled tasks: %v", err)
-		http.Error(w, "could not list tasks", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not list tasks")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -77,23 +78,23 @@ type createTaskRequest struct {
 func (h *ScheduledTaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req createTaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.NodeID == "" || req.CommandID == "" || req.CommandName == "" || req.ScheduleType == "" {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if h.nodeSvc != nil {
 		if _, status := checkNodeIDAccess(r.Context(), h.rbac, h.nodeSvc, req.NodeID, claims.UserID, identity.PermJobsManage); status != http.StatusOK {
-			http.Error(w, "forbidden", status)
+			response.RespondError(w, status, "forbidden")
 			return
 		}
 	}
 	if status, msg := h.authorizeScheduledCommand(r.Context(), claims.UserID, req.NodeID, req.CommandName); status != http.StatusOK {
-		http.Error(w, msg, status)
+		response.RespondError(w, status, msg)
 		return
 	}
 
@@ -116,11 +117,11 @@ func (h *ScheduledTaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 	created, err := h.service.Create(task)
 	if err != nil {
 		if errors.Is(err, jobs.ErrInvalidTaskData) {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			response.RespondError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		log.Printf("[ERROR] create scheduled task: %v", err)
-		http.Error(w, "could not create task", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not create task")
 		return
 	}
 
@@ -159,7 +160,7 @@ func (h *ScheduledTaskHandler) authorizeScheduledCommand(ctx context.Context, us
 func (h *ScheduledTaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -168,25 +169,25 @@ func (h *ScheduledTaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	existing, err := h.service.FindByID(id)
 	if err != nil {
 		if errors.Is(err, jobs.ErrTaskNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "not found")
 			return
 		}
-		http.Error(w, "could not fetch task", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch task")
 		return
 	}
 	if existing.UserID != claims.UserID {
-		http.Error(w, "not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "not found")
 		return
 	}
 
 	var req updateTaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.CommandID == "" || req.CommandName == "" || req.ScheduleType == "" {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	if status, msg := h.authorizeScheduledCommand(r.Context(), claims.UserID, existing.NodeID, req.CommandName); status != http.StatusOK {
-		http.Error(w, msg, status)
+		response.RespondError(w, status, msg)
 		return
 	}
 
@@ -200,11 +201,11 @@ func (h *ScheduledTaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	updated, err := h.service.Update(existing)
 	if err != nil {
 		if errors.Is(err, jobs.ErrInvalidTaskData) {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			response.RespondError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		log.Printf("[ERROR] update scheduled task: %v", err)
-		http.Error(w, "could not update task", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not update task")
 		return
 	}
 
@@ -217,7 +218,7 @@ func (h *ScheduledTaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 func (h *ScheduledTaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -225,20 +226,20 @@ func (h *ScheduledTaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	task, err := h.service.FindByID(id)
 	if err != nil {
 		if errors.Is(err, jobs.ErrTaskNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "not found")
 			return
 		}
-		http.Error(w, "could not fetch task", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch task")
 		return
 	}
 	if task.UserID != claims.UserID {
-		http.Error(w, "not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "not found")
 		return
 	}
 
 	if err := h.service.Delete(id); err != nil {
 		log.Printf("[ERROR] delete scheduled task: %v", err)
-		http.Error(w, "could not delete task", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not delete task")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -249,7 +250,7 @@ func (h *ScheduledTaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
 func (h *ScheduledTaskHandler) Toggle(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -258,14 +259,14 @@ func (h *ScheduledTaskHandler) Toggle(w http.ResponseWriter, r *http.Request) {
 	task, err := h.service.FindByID(id)
 	if err != nil {
 		if errors.Is(err, jobs.ErrTaskNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "not found")
 			return
 		}
-		http.Error(w, "could not fetch task", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch task")
 		return
 	}
 	if task.UserID != claims.UserID {
-		http.Error(w, "not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "not found")
 		return
 	}
 
@@ -273,14 +274,14 @@ func (h *ScheduledTaskHandler) Toggle(w http.ResponseWriter, r *http.Request) {
 	// Enabling makes the task run on the caller's behalf again: they must still be allowed to run it.
 	if task.Enabled {
 		if status, msg := h.authorizeScheduledCommand(r.Context(), claims.UserID, task.NodeID, task.CommandName); status != http.StatusOK {
-			http.Error(w, msg, status)
+			response.RespondError(w, status, msg)
 			return
 		}
 	}
 	updated, err := h.service.Update(task)
 	if err != nil {
 		log.Printf("[ERROR] toggle scheduled task: %v", err)
-		http.Error(w, "could not toggle task", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not toggle task")
 		return
 	}
 

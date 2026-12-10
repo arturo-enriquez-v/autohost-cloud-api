@@ -51,7 +51,7 @@ func (h *NodeAlertHandler) Routes() chi.Router {
 func (h *NodeAlertHandler) GetByNode(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -60,7 +60,7 @@ func (h *NodeAlertHandler) GetByNode(w http.ResponseWriter, r *http.Request) {
 	// Verify the requesting user has alerts:read permission on this node.
 	n, err := h.nodeService.GetByID(nodeID)
 	if err != nil || n == nil || !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermAlertsRead) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -72,7 +72,7 @@ func (h *NodeAlertHandler) GetByNode(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(&node.NodeAlert{NodeID: nodeID, AlertOnBackupFailure: true})
 			return
 		}
-		http.Error(w, "could not fetch alert config", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch alert config")
 		return
 	}
 
@@ -100,7 +100,7 @@ type upsertAlertRequest struct {
 func (h *NodeAlertHandler) UpsertByNode(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -109,13 +109,13 @@ func (h *NodeAlertHandler) UpsertByNode(w http.ResponseWriter, r *http.Request) 
 	// Verify the requesting user has alerts:manage permission on this node.
 	n, err := h.nodeService.GetByID(nodeID)
 	if err != nil || n == nil || !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermAlertsManage) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	var req upsertAlertRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if (req.TelegramBotToken != "" && !telegramBotTokenRe.MatchString(req.TelegramBotToken)) ||
@@ -164,7 +164,7 @@ func (h *NodeAlertHandler) UpsertByNode(w http.ResponseWriter, r *http.Request) 
 
 	result, err := h.service.Upsert(alert)
 	if err != nil {
-		http.Error(w, "could not save alert config", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not save alert config")
 		return
 	}
 	result.TelegramBotTokenHint = identity.TokenHint(result.TelegramBotToken)
@@ -197,13 +197,13 @@ func (h *NodeAlertHandler) ownsBot(botID, userID string) bool {
 func (h *NodeAlertHandler) TestByNode(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	nodeID := chi.URLParam(r, "nodeId")
 	n, err := h.nodeService.GetByID(nodeID)
 	if err != nil || n == nil || !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermAlertsManage) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 

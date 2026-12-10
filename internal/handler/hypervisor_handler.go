@@ -5,6 +5,7 @@ package handler
 
 import (
 	"encoding/json"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -51,7 +52,7 @@ type hypervisorResponse struct {
 func (h *HypervisorHandler) get(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -60,11 +61,11 @@ func (h *HypervisorHandler) get(w http.ResponseWriter, r *http.Request) {
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermVMsRead) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}

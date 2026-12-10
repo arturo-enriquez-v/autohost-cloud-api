@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"strings"
@@ -36,17 +37,17 @@ func requireNodePerm(rbac func() *identity.RBACService, perm string) func(http.H
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims := middleware.GetClaims(r.Context())
 			if claims == nil || claims.UserID == "" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
 			nodeID := nodeIDParam(r)
 			if nodeID == "" {
-				http.Error(w, "missing node id", http.StatusBadRequest)
+				response.RespondError(w, http.StatusBadRequest, "missing node id")
 				return
 			}
 			// A read-only API token never gets more than read permissions, whatever its owner holds.
 			if claims.ReadOnly() && !strings.HasSuffix(perm, ":read") {
-				http.Error(w, "forbidden", http.StatusForbidden)
+				response.RespondError(w, http.StatusForbidden, "forbidden")
 				return
 			}
 			ok, err := rbac().HasNodePermission(r.Context(), claims.UserID, nodeID, perm)
@@ -54,7 +55,7 @@ func requireNodePerm(rbac func() *identity.RBACService, perm string) func(http.H
 				log.Printf("[AUTHZ] permission check %s on node %s for user %s failed: %v", perm, nodeID, claims.UserID, err)
 			}
 			if err != nil || !ok {
-				http.Error(w, "forbidden", http.StatusForbidden)
+				response.RespondError(w, http.StatusForbidden, "forbidden")
 				return
 			}
 			next.ServeHTTP(w, r)

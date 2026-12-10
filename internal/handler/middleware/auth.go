@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"os"
@@ -100,25 +101,25 @@ func authenticate(next http.Handler, identityOnly bool) http.Handler {
 		if authz := r.Header.Get("Authorization"); authz != "" {
 			parts := strings.SplitN(authz, " ", 2)
 			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-				http.Error(w, "invalid Authorization header", http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "invalid Authorization header")
 				return
 			}
 			raw = parts[1]
 			fromHeader = true
 		} else if identityOnly {
-			http.Error(w, "unauthorized: send the token in the Authorization header", http.StatusUnauthorized)
+			response.RespondError(w, http.StatusUnauthorized, "unauthorized: send the token in the Authorization header")
 			return
 		} else if c, err := r.Cookie("access_token"); err == nil && c.Value != "" {
 			raw = c.Value
 		} else {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 
 		if strings.HasPrefix(raw, apiTokenPrefix) {
 			// API tokens are only accepted in the Authorization header: query strings end up in logs.
 			if !fromHeader {
-				http.Error(w, "api tokens must be sent in the Authorization header", http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "api tokens must be sent in the Authorization header")
 				return
 			}
 			authAPIToken(w, r, next, raw, !identityOnly)
@@ -139,21 +140,21 @@ func authenticate(next http.Handler, identityOnly bool) http.Handler {
 		if err != nil {
 			// Distingue expirado para mejor DX
 			if errors.Is(err, jwt.ErrTokenExpired) {
-				http.Error(w, "token expired", http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "token expired")
 				return
 			}
 			log.Printf("[AUTH] jwt parse/validate error: %v", err)
-			http.Error(w, "invalid token", http.StatusUnauthorized)
+			response.RespondError(w, http.StatusUnauthorized, "invalid token")
 			return
 		}
 		if !token.Valid {
-			http.Error(w, "invalid token", http.StatusUnauthorized)
+			response.RespondError(w, http.StatusUnauthorized, "invalid token")
 			return
 		}
 
 		claims, ok := token.Claims.(*Claims)
 		if !ok {
-			http.Error(w, "invalid claims", http.StatusUnauthorized)
+			response.RespondError(w, http.StatusUnauthorized, "invalid claims")
 			return
 		}
 
@@ -168,26 +169,26 @@ func authenticate(next http.Handler, identityOnly bool) http.Handler {
 func authAPIToken(w http.ResponseWriter, r *http.Request, next http.Handler, raw string, enforceScope bool) {
 	fn := apiTokenAuth.Load()
 	if fn == nil {
-		http.Error(w, "invalid token", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "invalid token")
 		return
 	}
 	claims, err := (*fn)(r.Context(), raw)
 	if err != nil {
 		if !errors.Is(err, ErrAPITokenRejected) {
 			log.Printf("[ERROR] api token authentication: %v", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
+			response.RespondError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
-		http.Error(w, "invalid token", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "invalid token")
 		return
 	}
 	switch {
 	case !enforceScope:
 	case claims.ReadOnly() && !isReadOnlyRequest(r):
-		http.Error(w, "read-only api token", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "read-only api token")
 		return
 	case claims.NodeScopedWrites() && !isReadOnlyRequest(r) && !isNodePermRoute(r):
-		http.Error(w, "this api token can only make changes on nodes", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "this api token can only make changes on nodes")
 		return
 	}
 	ctx := context.WithValue(r.Context(), claimsKey, claims)
@@ -212,7 +213,7 @@ func isReadOnlyRequest(r *http.Request) bool {
 func RequireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if GetClaims(r.Context()).ViaAPIToken() {
-			http.Error(w, "this action requires a session login, not an api token", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "this action requires a session login, not an api token")
 			return
 		}
 		next.ServeHTTP(w, r)

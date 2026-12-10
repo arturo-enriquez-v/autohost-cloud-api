@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 
@@ -52,7 +53,7 @@ func (h *ProjectHandler) Routes() chi.Router {
 func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -102,7 +103,7 @@ func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 	projects, err := h.projectService.GetByUser(claims.UserID)
 	if err != nil {
 		log.Printf("[ERROR] list projects: %v", err)
-		http.Error(w, "could not list projects", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not list projects")
 		return
 	}
 	if projects == nil {
@@ -115,11 +116,11 @@ func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if h.rbacSvc != nil && !checkAdminAccess(r.Context(), h.rbacSvc, claims.UserID) {
-		http.Error(w, "forbidden: only administrators can create projects", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden: only administrators can create projects")
 		return
 	}
 
@@ -127,13 +128,13 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		http.Error(w, "name is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "name is required")
 		return
 	}
 	p, err := h.projectService.Create(claims.UserID, req.Name)
 	if err != nil {
 		log.Printf("[ERROR] create project: %v", err)
-		http.Error(w, "could not create project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not create project")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -144,17 +145,17 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	id := chi.URLParam(r, "id")
 	p, err := h.projectService.GetByID(id)
 	if err != nil {
 		if errors.Is(err, apps.ErrProjectNotFound) {
-			http.Error(w, "project not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "project not found")
 			return
 		}
-		http.Error(w, "could not get project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not get project")
 		return
 	}
 
@@ -164,7 +165,7 @@ func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 		allowed = isAdmin || isMember
 	}
 	if !allowed {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -174,7 +175,7 @@ func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -182,7 +183,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		http.Error(w, "name is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "name is required")
 		return
 	}
 
@@ -195,14 +196,14 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, apps.ErrProjectNotFound) {
-			http.Error(w, "project not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "project not found")
 			return
 		}
 		if errors.Is(err, apps.ErrUnauthorized) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
-		http.Error(w, "could not update project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not update project")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -212,7 +213,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -224,14 +225,14 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, apps.ErrProjectNotFound) {
-			http.Error(w, "project not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "project not found")
 			return
 		}
 		if errors.Is(err, apps.ErrUnauthorized) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
-		http.Error(w, "could not delete project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not delete project")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -247,7 +248,7 @@ func (h *ProjectHandler) canManageProject(ctx context.Context, userID string, p 
 func (h *ProjectHandler) AssignNode(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	projectID := chi.URLParam(r, "id")
@@ -256,20 +257,20 @@ func (h *ProjectHandler) AssignNode(w http.ResponseWriter, r *http.Request) {
 	p, err := h.projectService.GetByID(projectID)
 	if err != nil {
 		if errors.Is(err, apps.ErrProjectNotFound) {
-			http.Error(w, "project not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "project not found")
 			return
 		}
-		http.Error(w, "could not get project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not get project")
 		return
 	}
 	if !h.canManageProject(r.Context(), claims.UserID, p) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	if err := h.nodeService.AssignToProject(nodeID, projectID); err != nil {
 		log.Printf("[ERROR] assign node to project: %v", err)
-		http.Error(w, "could not assign node", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not assign node")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -278,7 +279,7 @@ func (h *ProjectHandler) AssignNode(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) RemoveNode(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	projectID := chi.URLParam(r, "id")
@@ -287,14 +288,14 @@ func (h *ProjectHandler) RemoveNode(w http.ResponseWriter, r *http.Request) {
 	p, err := h.projectService.GetByID(projectID)
 	if err != nil {
 		if errors.Is(err, apps.ErrProjectNotFound) {
-			http.Error(w, "project not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "project not found")
 			return
 		}
-		http.Error(w, "could not get project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not get project")
 		return
 	}
 	if !h.canManageProject(r.Context(), claims.UserID, p) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -302,13 +303,13 @@ func (h *ProjectHandler) RemoveNode(w http.ResponseWriter, r *http.Request) {
 	// detaching a node from a different project (revoking the access its members inherit).
 	n, err := h.nodeService.GetByID(nodeID)
 	if err != nil || n == nil || n.ProjectID == nil || *n.ProjectID != projectID {
-		http.Error(w, "node not found in this project", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found in this project")
 		return
 	}
 
 	if err := h.nodeService.RemoveFromProject(nodeID); err != nil {
 		log.Printf("[ERROR] remove node from project: %v", err)
-		http.Error(w, "could not remove node", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not remove node")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -319,7 +320,7 @@ func (h *ProjectHandler) RemoveNode(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if h.rbacSvc == nil {
@@ -332,21 +333,21 @@ func (h *ProjectHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	p, err := h.projectService.GetByID(projectID)
 	if err != nil {
 		if errors.Is(err, apps.ErrProjectNotFound) {
-			http.Error(w, "project not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "project not found")
 			return
 		}
-		http.Error(w, "could not get project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not get project")
 		return
 	}
 	if !h.canManageProject(r.Context(), claims.UserID, p) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	members, err := h.rbacSvc.ListProjectMembers(projectID)
 	if err != nil {
 		log.Printf("[ERROR] list project members %s: %v", projectID, err)
-		http.Error(w, "could not list project members", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not list project members")
 		return
 	}
 	if members == nil {
@@ -369,11 +370,11 @@ type assignProjectMemberReq struct {
 func (h *ProjectHandler) AssignMember(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if h.rbacSvc == nil {
-		http.Error(w, "rbac service unavailable", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "rbac service unavailable")
 		return
 	}
 
@@ -381,34 +382,34 @@ func (h *ProjectHandler) AssignMember(w http.ResponseWriter, r *http.Request) {
 	p, err := h.projectService.GetByID(projectID)
 	if err != nil {
 		if errors.Is(err, apps.ErrProjectNotFound) {
-			http.Error(w, "project not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "project not found")
 			return
 		}
-		http.Error(w, "could not get project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not get project")
 		return
 	}
 	if !h.canManageProject(r.Context(), claims.UserID, p) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	var req assignProjectMemberReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.UserID == "" {
-		http.Error(w, "user_id is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "user_id is required")
 		return
 	}
 
 	if err := h.rbacSvc.AssignProjectMember(claims.UserID, projectID, req.UserID, req.DefaultRole, req.AllNodes, req.DefaultPermissions, req.NodePermissions); err != nil {
 		if errors.Is(err, identity.ErrUserNotFound) || errors.Is(err, identity.ErrNodeNotFound) {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, err.Error())
 			return
 		}
 		if errors.Is(err, identity.ErrNodeNotInProject) {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			response.RespondError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		log.Printf("[ERROR] assign project member: %v", err)
-		http.Error(w, "could not assign project member", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not assign project member")
 		return
 	}
 
@@ -420,11 +421,11 @@ func (h *ProjectHandler) AssignMember(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if h.rbacSvc == nil {
-		http.Error(w, "rbac service unavailable", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "rbac service unavailable")
 		return
 	}
 
@@ -433,20 +434,20 @@ func (h *ProjectHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	p, err := h.projectService.GetByID(projectID)
 	if err != nil {
 		if errors.Is(err, apps.ErrProjectNotFound) {
-			http.Error(w, "project not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "project not found")
 			return
 		}
-		http.Error(w, "could not get project", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not get project")
 		return
 	}
 	if !h.canManageProject(r.Context(), claims.UserID, p) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	if err := h.rbacSvc.RemoveProjectMember(projectID, targetUserID); err != nil {
 		log.Printf("[ERROR] remove project member: %v", err)
-		http.Error(w, "could not remove project member", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not remove project member")
 		return
 	}
 

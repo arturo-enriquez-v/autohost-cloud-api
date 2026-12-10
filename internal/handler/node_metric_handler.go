@@ -6,6 +6,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"sync"
@@ -81,12 +82,12 @@ func (h *NodeMetricHandler) PostMetrics(w http.ResponseWriter, r *http.Request) 
 	nodeToken := middleware.GetNodeToken(r.Context())
 
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	var nodeMetrics node.CreateNodeMetricRequest
 	if err := json.NewDecoder(r.Body).Decode(&nodeMetrics); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "bad json")
 		return
 	}
 
@@ -96,7 +97,7 @@ func (h *NodeMetricHandler) PostMetrics(w http.ResponseWriter, r *http.Request) 
 	// Usar el servicio para guardar las métricas
 	if _, err := h.service.StoreNodeMetric(&nodeMetrics); err != nil {
 		log.Printf("[ERROR] store metrics for node %s: %v", nodeToken.NodeID, err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -180,7 +181,7 @@ func (h *NodeMetricHandler) checkThresholdAlerts(nodeID string, m *node.CreateNo
 func (h *NodeMetricHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -189,11 +190,11 @@ func (h *NodeMetricHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 	// Verify the user has metrics:read permission on the node.
 	n, err := h.nodeService.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
 	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermMetricsRead) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -224,7 +225,7 @@ func (h *NodeMetricHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 		Bucket: bucket,
 	})
 	if err != nil {
-		http.Error(w, "could not fetch metrics history", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch metrics history")
 		return
 	}
 
@@ -237,7 +238,7 @@ func (h *NodeMetricHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 func (h *NodeMetricHandler) StreamLiveMetrics(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -246,11 +247,11 @@ func (h *NodeMetricHandler) StreamLiveMetrics(w http.ResponseWriter, r *http.Req
 	// Verify the user has metrics:read permission on the node.
 	n, err := h.nodeService.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
 	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermMetricsRead) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -262,7 +263,7 @@ func (h *NodeMetricHandler) StreamLiveMetrics(w http.ResponseWriter, r *http.Req
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 

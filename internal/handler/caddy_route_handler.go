@@ -6,6 +6,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"strings"
@@ -60,7 +61,7 @@ func (h *CaddyRouteHandler) Routes() chi.Router {
 func (h *CaddyRouteHandler) List(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -68,11 +69,11 @@ func (h *CaddyRouteHandler) List(w http.ResponseWriter, r *http.Request) {
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermNetworkRead) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
@@ -80,7 +81,7 @@ func (h *CaddyRouteHandler) List(w http.ResponseWriter, r *http.Request) {
 	routes, err := h.service.ListByNode(nodeID)
 	if err != nil {
 		log.Printf("[ERROR] list caddy routes for node %s: %v", nodeID, err)
-		http.Error(w, "could not list caddy routes", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not list caddy routes")
 		return
 	}
 	if routes == nil {
@@ -102,7 +103,7 @@ type upsertCaddyRouteRequest struct {
 func (h *CaddyRouteHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -110,24 +111,24 @@ func (h *CaddyRouteHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermNetworkManage) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
 
 	var req upsertCaddyRouteRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	req.Domain = strings.ToLower(strings.TrimSpace(req.Domain))
 	req.Upstream = strings.TrimSpace(req.Upstream)
 	if req.Domain == "" || req.Upstream == "" {
-		http.Error(w, "domain and upstream are required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "domain and upstream are required")
 		return
 	}
 	tlsMode := strings.ToLower(strings.TrimSpace(req.TLSMode))
@@ -135,7 +136,7 @@ func (h *CaddyRouteHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 		tlsMode = "auto"
 	}
 	if tlsMode != "auto" && tlsMode != "internal" && tlsMode != "http_only" {
-		http.Error(w, "invalid tls_mode: must be auto, internal, or http_only", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid tls_mode: must be auto, internal, or http_only")
 		return
 	}
 
@@ -149,7 +150,7 @@ func (h *CaddyRouteHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		log.Printf("[ERROR] upsert caddy route for node %s: %v", nodeID, err)
-		http.Error(w, "could not save caddy route", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not save caddy route")
 		return
 	}
 
@@ -168,7 +169,7 @@ func (h *CaddyRouteHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 func (h *CaddyRouteHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -179,22 +180,22 @@ func (h *CaddyRouteHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermNetworkManage) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
 
 	if err := h.service.Delete(nodeID, domain); err != nil {
 		if errors.Is(err, apps.ErrCaddyRouteNotFound) {
-			http.Error(w, "route not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "route not found")
 			return
 		}
 		log.Printf("[ERROR] delete caddy route %s for node %s: %v", domain, nodeID, err)
-		http.Error(w, "could not delete caddy route", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not delete caddy route")
 		return
 	}
 

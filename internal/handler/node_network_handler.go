@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"time"
@@ -65,19 +66,19 @@ func (h *NodeNetworkHandler) NodeRoutes() chi.Router {
 func (h *NodeNetworkHandler) IngestStats(w http.ResponseWriter, r *http.Request) {
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var payload network.IngestPayload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, "invalid body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 
 	if err := h.svc.Ingest(r.Context(), nodeToken.NodeID, &payload); err != nil {
 		log.Printf("[ERROR] ingest network stats for node %s: %v", nodeToken.NodeID, err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -88,24 +89,24 @@ func (h *NodeNetworkHandler) IngestStats(w http.ResponseWriter, r *http.Request)
 func (h *NodeNetworkHandler) GetLatest(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 	if nodeID == "" {
-		http.Error(w, "missing nodeId", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "missing nodeId")
 		return
 	}
 
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermNetworkRead) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
@@ -132,7 +133,7 @@ func (h *NodeNetworkHandler) GetLatest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		log.Printf("[ERROR] get network stats for node %s: %v", nodeID, err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 

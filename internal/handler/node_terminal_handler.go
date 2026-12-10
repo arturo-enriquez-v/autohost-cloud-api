@@ -98,7 +98,7 @@ func (h *NodeTerminalHandler) ticketOrAuth(next http.Handler) http.Handler {
 		}
 		t, err := h.tickets.Redeem(r.Context(), id)
 		if err != nil || t.NodeID != chi.URLParam(r, "nodeId") {
-			http.Error(w, "unauthorized: invalid or expired terminal ticket", http.StatusUnauthorized)
+			response.RespondError(w, http.StatusUnauthorized, "unauthorized: invalid or expired terminal ticket")
 			return
 		}
 		claims := &middleware.Claims{
@@ -127,28 +127,28 @@ type terminalServerMsg struct {
 func (h *NodeTerminalHandler) HandleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 	if nodeID == "" {
-		http.Error(w, "missing nodeId", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "missing nodeId")
 		return
 	}
 
 	// A root shell on the node: fail closed if the node cannot be resolved or access cannot be proven.
 	if h.nodeSvc == nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	n, err := h.nodeSvc.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
 	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermTerminalExec) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 

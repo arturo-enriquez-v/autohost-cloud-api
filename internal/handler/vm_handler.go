@@ -6,6 +6,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"strings"
@@ -56,26 +57,26 @@ func (h *VMHandler) VMRoutes() http.Handler {
 func (h *VMHandler) createVM(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 	if nodeID == "" {
-		http.Error(w, "missing node ID", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "missing node ID")
 		return
 	}
 
 	ownerID := claims.UserID
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermVMsManage); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	ownerID = h.vmService.ResolveHostOwnerID(nodeID, claims.UserID)
 
 	var req infra.CreateVMRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -93,14 +94,14 @@ func (h *VMHandler) createVM(w http.ResponseWriter, r *http.Request) {
 func (h *VMHandler) listVMs(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 	ownerID := claims.UserID
 	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermVMsRead); err != nil || !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	ownerID = h.vmService.ResolveHostOwnerID(nodeID, claims.UserID)
@@ -122,7 +123,7 @@ func (h *VMHandler) listVMs(w http.ResponseWriter, r *http.Request) {
 func (h *VMHandler) getVM(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -130,11 +131,11 @@ func (h *VMHandler) getVM(w http.ResponseWriter, r *http.Request) {
 	if h.rbacSvc != nil {
 		v, err := h.vmService.GetByIDUnchecked(r.Context(), vmID)
 		if err != nil || v == nil {
-			http.Error(w, "vm not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "vm not found")
 			return
 		}
 		if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, v.HostNodeID, identity.PermVMsRead); err != nil || !ok {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -155,7 +156,7 @@ func (h *VMHandler) getVM(w http.ResponseWriter, r *http.Request) {
 func (h *VMHandler) actionVM(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -164,7 +165,7 @@ func (h *VMHandler) actionVM(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Action == "" {
-		http.Error(w, "invalid action body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid action body")
 		return
 	}
 
@@ -172,7 +173,7 @@ func (h *VMHandler) actionVM(w http.ResponseWriter, r *http.Request) {
 	if h.rbacSvc != nil {
 		v, err := h.vmService.GetByIDUnchecked(r.Context(), vmID)
 		if err != nil || v == nil {
-			http.Error(w, "vm not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "vm not found")
 			return
 		}
 		reqPerm := identity.PermVMsAction
@@ -180,7 +181,7 @@ func (h *VMHandler) actionVM(w http.ResponseWriter, r *http.Request) {
 			reqPerm = identity.PermVMsManage
 		}
 		if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, v.HostNodeID, reqPerm); err != nil || !ok {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 		ownerID = v.OwnerID
@@ -198,7 +199,7 @@ func (h *VMHandler) actionVM(w http.ResponseWriter, r *http.Request) {
 func (h *VMHandler) deleteVM(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -207,11 +208,11 @@ func (h *VMHandler) deleteVM(w http.ResponseWriter, r *http.Request) {
 	if h.rbacSvc != nil {
 		v, err := h.vmService.GetByIDUnchecked(r.Context(), vmID)
 		if err != nil || v == nil {
-			http.Error(w, "vm not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "vm not found")
 			return
 		}
 		if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, v.HostNodeID, identity.PermVMsManage); err != nil || !ok {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 		ownerID = v.OwnerID
@@ -230,16 +231,16 @@ func (h *VMHandler) deleteVM(w http.ResponseWriter, r *http.Request) {
 func writeVMError(w http.ResponseWriter, op string, err error) {
 	switch {
 	case errors.Is(err, infra.ErrVMInvalidSpecs), errors.Is(err, infra.ErrVMUnsupportedAction):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, infra.ErrVMNotFound), errors.Is(err, infra.ErrHostNodeNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, infra.ErrVMAlreadyExists):
-		http.Error(w, err.Error(), http.StatusConflict)
+		response.RespondError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, infra.ErrVMUnauthorized):
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 	default:
 		log.Printf("[ERROR] %s: %v", op, err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 	}
 }
 

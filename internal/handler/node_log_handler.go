@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"strconv"
@@ -61,7 +62,7 @@ const maxLogStreamLines = 5000
 func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -70,11 +71,11 @@ func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermLogsRead) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
@@ -96,7 +97,7 @@ func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 
@@ -175,7 +176,7 @@ func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 
 	// 2. In-memory broker fallback (local dev / monolith mode without Redis)
 	if h.grpc == nil {
-		http.Error(w, "node streaming not available", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "node streaming not available")
 		return
 	}
 

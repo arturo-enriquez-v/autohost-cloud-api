@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -115,7 +116,7 @@ func (h *CloudflareTunnelHandler) Routes() chi.Router {
 // requireCFAdmin enforces that platform-wide tunnel settings are only changed by global admins.
 func (h *CloudflareTunnelHandler) requireCFAdmin(ctx context.Context, w http.ResponseWriter, userID string) bool {
 	if !checkAdminAccess(ctx, h.rbacSvc, userID) {
-		http.Error(w, "forbidden: admin only", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden: admin only")
 		return false
 	}
 	return true
@@ -136,16 +137,16 @@ func (h *CloudflareTunnelHandler) canManageCFRoute(ctx context.Context, userID s
 func writeTunnelError(w http.ResponseWriter, err error, persistMsg string) {
 	switch {
 	case errors.Is(err, network.ErrCFRouteNotFound):
-		http.Error(w, "route not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "route not found")
 	case errors.Is(err, network.ErrCFDomainTaken):
-		http.Error(w, "forbidden: "+err.Error(), http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden: "+err.Error())
 	case errors.Is(err, network.ErrCFInvalidDomain):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, network.ErrCFPersist):
-		http.Error(w, persistMsg, http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, persistMsg)
 	default:
 		log.Printf("[ERROR] cloudflare tunnel: %v", err)
-		http.Error(w, "cloudflare tunnel operation failed", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "cloudflare tunnel operation failed")
 	}
 }
 
@@ -154,7 +155,7 @@ func writeTunnelError(w http.ResponseWriter, err error, persistMsg string) {
 func (h *CloudflareTunnelHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -201,7 +202,7 @@ func (h *CloudflareTunnelHandler) GetStatus(w http.ResponseWriter, r *http.Reque
 func (h *CloudflareTunnelHandler) StartLogin(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if !h.requireCFAdmin(r.Context(), w, claims.UserID) {
@@ -210,7 +211,7 @@ func (h *CloudflareTunnelHandler) StartLogin(w http.ResponseWriter, r *http.Requ
 	loginURL, err := h.tunnel.StartLogin()
 	if err != nil {
 		log.Printf("[ERROR] cloudflare tunnel login: %v", err)
-		http.Error(w, "could not start the Cloudflare login", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not start the Cloudflare login")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -222,7 +223,7 @@ func (h *CloudflareTunnelHandler) StartLogin(w http.ResponseWriter, r *http.Requ
 func (h *CloudflareTunnelHandler) StartQuickTunnel(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if !h.requireCFAdmin(r.Context(), w, claims.UserID) {
@@ -231,7 +232,7 @@ func (h *CloudflareTunnelHandler) StartQuickTunnel(w http.ResponseWriter, r *htt
 	quickURL, err := h.tunnel.StartQuickTunnel()
 	if err != nil {
 		log.Printf("[ERROR] cloudflare quick tunnel: %v", err)
-		http.Error(w, "could not start the quick tunnel", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not start the quick tunnel")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -243,7 +244,7 @@ func (h *CloudflareTunnelHandler) StartQuickTunnel(w http.ResponseWriter, r *htt
 func (h *CloudflareTunnelHandler) UpdateConfig(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if !h.requireCFAdmin(r.Context(), w, claims.UserID) {
@@ -253,7 +254,7 @@ func (h *CloudflareTunnelHandler) UpdateConfig(w http.ResponseWriter, r *http.Re
 		BaseDomain string `json:"base_domain"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	clean, err := h.tunnel.SetBaseDomain(req.BaseDomain)
@@ -270,7 +271,7 @@ func (h *CloudflareTunnelHandler) UpdateConfig(w http.ResponseWriter, r *http.Re
 func (h *CloudflareTunnelHandler) Disconnect(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if !h.requireCFAdmin(r.Context(), w, claims.UserID) {
@@ -298,26 +299,26 @@ type upsertCloudflareRouteRequest struct {
 func (h *CloudflareTunnelHandler) UpsertRoute(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	var req upsertCloudflareRouteRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if req.TargetNodeID == "" || req.Port <= 0 || req.Port > 65535 {
-		http.Error(w, "target_node_id and valid port (1-65535) are required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "target_node_id and valid port (1-65535) are required")
 		return
 	}
 
 	targetNode, err := h.nodeSvc.GetByID(req.TargetNodeID)
 	if err != nil || targetNode == nil {
-		http.Error(w, "target node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "target node not found")
 		return
 	}
 	if !checkNodeAccess(r.Context(), h.rbacSvc, targetNode, claims.UserID, identity.PermNetworkManage) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -331,7 +332,7 @@ func (h *CloudflareTunnelHandler) UpsertRoute(w http.ResponseWriter, r *http.Req
 		targetIP = hostIPOnly(targetNode.IPLocal)
 	}
 	if targetIP == "" {
-		http.Error(w, "target node has no reachable Tailscale or local IP", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "target node has no reachable Tailscale or local IP")
 		return
 	}
 
@@ -342,14 +343,14 @@ func (h *CloudflareTunnelHandler) UpsertRoute(w http.ResponseWriter, r *http.Req
 	}
 	// Only admins may change the platform-wide base domain through a route request.
 	if current := h.tunnel.BaseDomain(); base != "" && current != "" && base != current && !checkAdminAccess(r.Context(), h.rbacSvc, claims.UserID) {
-		http.Error(w, "forbidden: only admins can change the tunnel base domain", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden: only admins can change the tunnel base domain")
 		return
 	}
 	// Replacing a route that already serves this domain requires managing that route's node too.
 	allowReplace := false
 	if existing, ok := h.tunnel.Route(fullDomain); ok {
 		if !h.canManageCFRoute(r.Context(), claims.UserID, existing) {
-			http.Error(w, "forbidden: domain is already routed to a node you cannot manage", http.StatusForbidden)
+			response.RespondError(w, http.StatusForbidden, "forbidden: domain is already routed to a node you cannot manage")
 			return
 		}
 		allowReplace = true
@@ -374,21 +375,21 @@ func (h *CloudflareTunnelHandler) UpsertRoute(w http.ResponseWriter, r *http.Req
 func (h *CloudflareTunnelHandler) DeleteRoute(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	domain := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "domain")))
 	if domain == "" {
-		http.Error(w, "domain is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "domain is required")
 		return
 	}
 	rt, ok := h.tunnel.Route(domain)
 	if !ok {
-		http.Error(w, "route not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "route not found")
 		return
 	}
 	if !h.canManageCFRoute(r.Context(), claims.UserID, rt) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	if err := h.tunnel.DeleteRoute(rt.Domain); err != nil {

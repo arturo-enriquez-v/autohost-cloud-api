@@ -5,6 +5,7 @@ package handler
 
 import (
 	"encoding/json"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 
@@ -39,14 +40,14 @@ func (h *HeartbeatsHandler) HandleHeartbeat(w http.ResponseWriter, r *http.Reque
 	// El node_id viene del token validado, no del body
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	// Actualizar last_seen del nodo
 	if err := h.nodeService.UpdateLastSeen(nodeToken.NodeID); err != nil {
 		log.Printf("[ERROR] heartbeat for node %s: %v", nodeToken.NodeID, err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -61,19 +62,19 @@ type versionReportRequest struct {
 func (h *HeartbeatsHandler) HandleVersionReport(w http.ResponseWriter, r *http.Request) {
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req versionReportRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Version == "" {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	if err := h.nodeService.UpdateVersionAgent(nodeToken.NodeID, req.Version); err != nil {
 		log.Printf("[ERROR] version report for node %s: %v", nodeToken.NodeID, err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
