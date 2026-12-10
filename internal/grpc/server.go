@@ -372,62 +372,61 @@ func (s *NodeAgentServer) handleHealthCheckResult(nodeID string, r *pb.HealthChe
 
 	if autoHealStateStr := r.GetAutoHealState(); autoHealStateStr != "" && autoHealStateStr != "{}" {
 		// Parse old and new state
-		var oldState identity.AutoHealState
-		if len(monitor.AutoHealState) > 0 && string(monitor.AutoHealState) != "{}" && string(monitor.AutoHealState) != "null" {
-			_ = json.Unmarshal(monitor.AutoHealState, &oldState)
-		}
-
-		var newState identity.AutoHealState
-		if err := json.Unmarshal([]byte(autoHealStateStr), &newState); err == nil {
-			var cfg identity.AutoHealConfig
-			if len(monitor.AutoHealConfig) > 0 && string(monitor.AutoHealConfig) != "{}" && string(monitor.AutoHealConfig) != "null" {
-				_ = json.Unmarshal(monitor.AutoHealConfig, &cfg)
-			}
-
-			if cfg.Enabled && s.notificationSvc != nil {
-				go func() {
-					recipient := ""
-					if s.authSvc != nil {
-						if u, err := s.authSvc.GetByID(monitor.UserID); err == nil && u != nil {
-							recipient = u.Email
-						}
-					}
-					nodeHostname := ""
-					nodeIP := ""
-					if s.nodeSvc != nil {
-						if n, err := s.nodeSvc.GetByID(nodeID); err == nil && n != nil {
-							nodeHostname = n.Hostname
-							nodeIP = n.IPLocal
-							if n.IPVPN != nil && *n.IPVPN != "" {
-								nodeIP = *n.IPVPN
-							}
-						}
-					}
-
-					s.notificationSvc.SendAutoHealTransitionAlert(context.Background(), identity.AutoHealAlertContext{
-						Recipient:    recipient,
-						NodeID:       nodeID,
-						NodeHostname: nodeHostname,
-						NodeIP:       nodeIP,
-						MonitorID:    monitor.ID,
-						ServiceName:  monitor.ServiceName,
-						CheckType:    monitor.CheckType,
-						Config:       cfg,
-						OldState:     oldState,
-						NewState:     newState,
-						LastMessage:  r.GetMessage(),
-						LatencyMs:    int(r.GetLatencyMs()),
-					})
-				}()
-			}
-		}
-
-		// Keep a history of what auto-heal did, compared with the state stored from the previous result.
-		if ev := apps.DetectAutoHealEvent(monitor.AutoHealState, json.RawMessage(autoHealStateStr), monitor.AutoHealConfig, time.Now()); ev != nil {
+		// What auto-heal did, compared with the state stored from the previous result. The history and the
+		// email use the same event.
+		ev := apps.DetectAutoHealEvent(monitor.AutoHealState, json.RawMessage(autoHealStateStr), monitor.AutoHealConfig, time.Now())
+		if ev != nil {
 			ev.MonitorID, ev.NodeID, ev.CheckMessage = monitor.ID, nodeID, r.GetMessage()
 			if err := s.serviceMonitorSvc.RecordAutoHealEvent(ev); err != nil {
 				log.Printf("[gRPC] record auto-heal event %s for monitor %s: %v", ev.Action, monitor.ID, err)
 			}
+		}
+
+		var oldState, newState identity.AutoHealState
+		var cfg identity.AutoHealConfig
+		if len(monitor.AutoHealState) > 0 && string(monitor.AutoHealState) != "{}" && string(monitor.AutoHealState) != "null" {
+			_ = json.Unmarshal(monitor.AutoHealState, &oldState)
+		}
+		if len(monitor.AutoHealConfig) > 0 && string(monitor.AutoHealConfig) != "{}" && string(monitor.AutoHealConfig) != "null" {
+			_ = json.Unmarshal(monitor.AutoHealConfig, &cfg)
+		}
+		if ev != nil && cfg.Enabled && s.notificationSvc != nil && json.Unmarshal([]byte(autoHealStateStr), &newState) == nil {
+			go func() {
+				recipient := ""
+				if s.authSvc != nil {
+					if u, err := s.authSvc.GetByID(monitor.UserID); err == nil && u != nil {
+						recipient = u.Email
+					}
+				}
+				nodeHostname := ""
+				nodeIP := ""
+				if s.nodeSvc != nil {
+					if n, err := s.nodeSvc.GetByID(nodeID); err == nil && n != nil {
+						nodeHostname = n.Hostname
+						nodeIP = n.IPLocal
+						if n.IPVPN != nil && *n.IPVPN != "" {
+							nodeIP = *n.IPVPN
+						}
+					}
+				}
+
+				s.notificationSvc.SendAutoHealTransitionAlert(context.Background(), identity.AutoHealAlertContext{
+					Recipient:    recipient,
+					NodeID:       nodeID,
+					NodeHostname: nodeHostname,
+					NodeIP:       nodeIP,
+					MonitorID:    monitor.ID,
+					ServiceName:  monitor.ServiceName,
+					CheckType:    monitor.CheckType,
+					Config:       cfg,
+					OldState:     oldState,
+					NewState:     newState,
+					LastMessage:  r.GetMessage(),
+					LatencyMs:    int(r.GetLatencyMs()),
+					Event:        ev.Action,
+					Attempt:      ev.Attempt,
+				})
+			}()
 		}
 
 		if err := s.serviceMonitorSvc.UpdateAutoHealState(monitor.ID, json.RawMessage(autoHealStateStr)); err != nil {
