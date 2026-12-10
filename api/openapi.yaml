@@ -5668,6 +5668,11 @@ paths:
         - `node.status`: a node's agent connected or disconnected (`data.status` is `online` or `offline`).
         - `job.updated`: a job got its result (`data.job_id`, `data.status`, `data.command_type`); fetch the
           job for its output.
+        - `monitor.updated`: a service monitor got a check result (`data.monitor_id`, `data.status`,
+          `data.consecutive_failures`, `data.latency_ms`, `data.message`, `data.checked_at`). Only with
+          `monitors:read` on the node.
+        - `alert.created`: an alert event was recorded for the node (`data.alert_type`); reload the alerts or
+          the notification summary. Only with `alerts:read` on the node.
 
         Each message's `data` is the event as JSON (`type`, `node_id`, `data`). Delivery is best effort: on
         reconnect, reload the state instead of replaying missed events. Nodes enrolled or shared after the
@@ -5688,6 +5693,12 @@ paths:
 
                 event: job.updated
                 data: {"type":"job.updated","node_id":"6f1c2d3e-0000-4000-8000-000000000001","data":{"job_id":"0b7e5a1c-0000-4000-8000-000000000002","status":"completed","command_type":"install_app"}}
+
+                event: monitor.updated
+                data: {"type":"monitor.updated","node_id":"6f1c2d3e-0000-4000-8000-000000000001","data":{"monitor_id":"9a8b7c6d-0000-4000-8000-000000000003","status":"down","consecutive_failures":3,"latency_ms":0,"message":"connection refused","checked_at":"2026-12-10T12:00:00Z"}}
+
+                event: alert.created
+                data: {"type":"alert.created","node_id":"6f1c2d3e-0000-4000-8000-000000000001","data":{"alert_type":"offline"}}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":

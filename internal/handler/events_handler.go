@@ -49,26 +49,54 @@ func (h *EventsHandler) Routes() chi.Router {
 	return r
 }
 
-// visibleNodes is the set of nodes a stream may report on; all of them for admins.
+// eventPermission is the node permission a user needs to receive each event type. Monitor results carry
+// the check's message, so they need monitors:read, not just node:read.
+var eventPermission = map[string]string{
+	events.TypeNodeStatus:     identity.PermNodeRead,
+	events.TypeJobUpdated:     identity.PermNodeRead,
+	events.TypeMonitorUpdated: identity.PermMonitorsRead,
+	events.TypeAlertCreated:   identity.PermAlertsRead,
+}
+
+// visibleNodes holds the user's permissions on each node a stream may report on; all nodes and
+// permissions for admins.
 type visibleNodes struct {
 	mu       sync.RWMutex
 	all      bool
-	ids      map[string]bool
+	perms    map[string][]string
 	loadedAt time.Time
 }
 
+// has reports whether the user can read the node at all.
 func (v *visibleNodes) has(id string) bool {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	return v.all || v.ids[id]
+	_, ok := v.perms[id]
+	return v.all || ok
+}
+
+// allows reports whether the user may receive an event of this type about the node. Unknown types are
+// never sent.
+func (v *visibleNodes) allows(id, eventType string) bool {
+	perm, known := eventPermission[eventType]
+	if !known {
+		return false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.all {
+		return true
+	}
+	p, ok := v.perms[id]
+	return ok && identity.HasPermission(p, perm)
 }
 
 // load computes which nodes the user can read, with the batch permission resolver.
 func (h *EventsHandler) load(ctx context.Context, userID string, v *visibleNodes) error {
 	all := checkAdminAccess(ctx, h.rbacSvc, userID)
-	ids := map[string]bool{}
+	perms := map[string][]string{}
 	if !all {
-		perms, err := h.rbacSvc.NodePermissionsResolver(ctx, userID)
+		resolver, err := h.rbacSvc.NodePermissionsResolver(ctx, userID)
 		if err != nil {
 			return err
 		}
@@ -77,13 +105,13 @@ func (h *EventsHandler) load(ctx context.Context, userID string, v *visibleNodes
 			return err
 		}
 		for _, n := range nodes {
-			if _, p, ok := perms.Permissions(identity.NodeRef{ID: n.ID, OwnerID: n.OwnerID, ProjectID: n.ProjectID}); ok && identity.HasPermission(p, identity.PermNodeRead) {
-				ids[n.ID] = true
+			if _, p, ok := resolver.Permissions(identity.NodeRef{ID: n.ID, OwnerID: n.OwnerID, ProjectID: n.ProjectID}); ok && identity.HasPermission(p, identity.PermNodeRead) {
+				perms[n.ID] = p
 			}
 		}
 	}
 	v.mu.Lock()
-	v.all, v.ids, v.loadedAt = all, ids, time.Now()
+	v.all, v.perms, v.loadedAt = all, perms, time.Now()
 	v.mu.Unlock()
 	return nil
 }
@@ -152,7 +180,7 @@ func (h *EventsHandler) Stream(w http.ResponseWriter, r *http.Request) {
 					log.Printf("[WARN] events: reload visible nodes for %s: %v", userID, err)
 				}
 			}
-			if !visible.has(e.NodeID) {
+			if !visible.allows(e.NodeID, e.Type) {
 				continue
 			}
 			data, err := json.Marshal(e)

@@ -81,7 +81,16 @@ var ServiceModule = fx.Provide(
 	jobs.NewJobService,
 	node.NewNodeAlertService,
 	jobs.NewScheduledTaskService,
-	node.NewAlertEventService,
+	// New alert events are announced on the panel's event stream (GET /v1/events).
+	func(repo node.AlertEventRepository, bus *events.Bus) *node.AlertEventService {
+		svc := node.NewAlertEventService(repo)
+		svc.SetOnCreated(func(e *node.AlertEvent) {
+			bus.Publish(events.Event{Type: events.TypeAlertCreated, NodeID: e.NodeID, Data: map[string]any{
+				"alert_type": string(e.AlertType),
+			}})
+		})
+		return svc
+	},
 	identity.NewPlanService,
 	apps.NewProjectService,
 	apps.NewServiceMonitorService,

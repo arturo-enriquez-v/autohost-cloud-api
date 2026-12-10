@@ -368,6 +368,15 @@ func (s *NodeAgentServer) handleHealthCheckResult(nodeID string, r *pb.HealthChe
 
 	if err := s.serviceMonitorSvc.UpdateStatus(monitor.ID, newStatus, int(r.GetConsecutiveFailures())); err != nil {
 		log.Printf("[gRPC] update service monitor status %s: %v", monitor.ID, err)
+	} else {
+		s.events.Publish(events.Event{Type: events.TypeMonitorUpdated, NodeID: nodeID, Data: map[string]any{
+			"monitor_id":           monitor.ID,
+			"status":               newStatus,
+			"consecutive_failures": int(r.GetConsecutiveFailures()),
+			"latency_ms":           int(r.GetLatencyMs()),
+			"message":              r.GetMessage(),
+			"checked_at":           time.Now().UTC().Format(time.RFC3339),
+		}})
 	}
 
 	if autoHealStateStr := r.GetAutoHealState(); autoHealStateStr != "" && autoHealStateStr != "{}" {

@@ -52,15 +52,25 @@ type AlertEventRepository interface {
 }
 
 type AlertEventService struct {
-	repo AlertEventRepository
+	repo    AlertEventRepository
+	onAlert func(*AlertEvent) // called after an event is stored (the panel's event stream)
 }
 
 func NewAlertEventService(repo AlertEventRepository) *AlertEventService {
 	return &AlertEventService{repo: repo}
 }
 
+// SetOnCreated sets the function called after each alert event is stored.
+func (s *AlertEventService) SetOnCreated(fn func(*AlertEvent)) {
+	s.onAlert = fn
+}
+
 func (s *AlertEventService) Create(event *AlertEvent) (*AlertEvent, error) {
-	return s.repo.Create(event)
+	created, err := s.repo.Create(event)
+	if err == nil && created != nil && s.onAlert != nil {
+		s.onAlert(created)
+	}
+	return created, err
 }
 
 func (s *AlertEventService) ListByUserID(userID string, limit, offset int) ([]*AlertEvent, error) {

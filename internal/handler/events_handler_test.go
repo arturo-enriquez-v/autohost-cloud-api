@@ -34,11 +34,13 @@ func newEventsFixture(t *testing.T) *eventsFixture {
 		"n-granted": {ID: "n-granted", OwnerID: &other},
 		"n-own":     {ID: "n-own", OwnerID: &member},
 		"n-foreign": {ID: "n-foreign", OwnerID: &other},
+		"n-basic":   {ID: "n-basic", OwnerID: &other},
 	}}
 	rbacRepo := newMockRBACRepoHandler()
 	rbacRepo.users["u-member"] = &identity.User{ID: "u-member", Role: identity.RoleMember, IsActive: true}
 	rbacRepo.users["u-admin"] = &identity.User{ID: "u-admin", Role: identity.RoleAdmin, IsActive: true}
 	rbacRepo.nodePerms["u-member:n-granted"] = &identity.NodePermissionGrant{UserID: "u-member", NodeID: "n-granted", RolePreset: identity.NodePresetViewer}
+	rbacRepo.nodePerms["u-member:n-basic"] = &identity.NodePermissionGrant{UserID: "u-member", NodeID: "n-basic", RolePreset: identity.NodePresetCustom, Permissions: []string{identity.PermNodeRead}}
 
 	bus := events.NewBus(nil)
 	h := handler.NewEventsHandler(bus, identity.NewRBACService(rbacRepo), node.NewNodeService(nodes))
@@ -127,6 +129,24 @@ func TestEventsStreamOnlyVisibleNodes(t *testing.T) {
 		expectEvent(t, member, id)
 		expectEvent(t, admin, id)
 	}
+}
+
+// Monitor results and alerts need monitors:read and alerts:read on the node, not just node:read.
+func TestEventsStreamChecksPermissionPerEventType(t *testing.T) {
+	f := newEventsFixture(t)
+	member := f.openStream(t, "u-member")
+
+	for _, typ := range []string{events.TypeMonitorUpdated, events.TypeAlertCreated} {
+		f.bus.Publish(events.Event{Type: typ, NodeID: "n-basic"})
+		expectNoEvent(t, member)
+		f.bus.Publish(events.Event{Type: typ, NodeID: "n-granted"}) // viewer preset
+		expectEvent(t, member, "n-granted")
+	}
+	f.bus.Publish(events.Event{Type: events.TypeNodeStatus, NodeID: "n-basic", Data: map[string]any{"status": "online"}})
+	expectEvent(t, member, "n-basic")
+
+	f.bus.Publish(events.Event{Type: "unknown.type", NodeID: "n-own"})
+	expectNoEvent(t, member)
 }
 
 // A node enrolled after the stream opened is picked up when its first event arrives.

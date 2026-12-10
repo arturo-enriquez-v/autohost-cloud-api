@@ -22,6 +22,12 @@ const (
 	// TypeJobUpdated: a job got a result. Data: job_id, status, command_type. No output or errors: the
 	// stream only says what to reload.
 	TypeJobUpdated = "job.updated"
+	// TypeMonitorUpdated: a service monitor got a check result (data: monitor_id, status,
+	// consecutive_failures, latency_ms, message, checked_at). Sent to users with monitors:read.
+	TypeMonitorUpdated = "monitor.updated"
+	// TypeAlertCreated: an alert event was recorded for the node (data: alert_type). Sent to users with
+	// alerts:read.
+	TypeAlertCreated = "alert.created"
 )
 
 // Event is a change on a node.
