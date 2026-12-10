@@ -74,7 +74,7 @@ func failedRecord(reason string) *apps.BackupRecord {
 }
 
 func TestBackupFailedUsesEveryChannel(t *testing.T) {
-	a, events, email, sent := newTestAlerter(fakeConfigs{"node-1": {TelegramBotToken: "tok", TelegramChatID: "42"}})
+	a, events, email, sent := newTestAlerter(fakeConfigs{"node-1": {TelegramBotToken: "tok", TelegramChatID: "42", AlertOnBackupFailure: true}})
 	a.BackupFailed(failedRecord("pg_dump failed: container is not running"))
 
 	if len(events.got) != 1 {
@@ -103,7 +103,7 @@ func TestBackupFailedUsesEveryChannel(t *testing.T) {
 }
 
 func TestBackupFailedWithoutTelegramOrKnownEmail(t *testing.T) {
-	a, events, email, sent := newTestAlerter(fakeConfigs{"node-1": {}}) // alert config without a bot
+	a, events, email, sent := newTestAlerter(fakeConfigs{"node-1": {AlertOnBackupFailure: true}}) // alert config without a bot
 	rec := failedRecord("boom")
 	rec.UserID = "ghost"
 	a.BackupFailed(rec)
@@ -117,5 +117,21 @@ func TestBackupFailedWithoutTelegramOrKnownEmail(t *testing.T) {
 	a.BackupFailed(rec)
 	if len(email.got) != 1 || email.got[0].Recipient != addr {
 		t.Fatalf("email = %+v", email.got)
+	}
+}
+
+// Turning backup alerts off in the node's alert config stops Telegram and email; the alert event is still
+// recorded. A node without an alert config gets the email.
+func TestBackupFailedRespectsTheNodeSwitch(t *testing.T) {
+	a, events, email, sent := newTestAlerter(fakeConfigs{"node-1": {TelegramBotToken: "tok", TelegramChatID: "42"}})
+	a.BackupFailed(failedRecord("boom"))
+	if len(events.got) != 1 || len(*sent) != 0 || len(email.got) != 0 {
+		t.Fatalf("switched off: events %d, telegram %d, email %d", len(events.got), len(*sent), len(email.got))
+	}
+
+	a, events, email, sent = newTestAlerter(fakeConfigs{})
+	a.BackupFailed(failedRecord("boom"))
+	if len(events.got) != 1 || len(*sent) != 0 || len(email.got) != 1 {
+		t.Fatalf("no alert config: events %d, telegram %d, email %d", len(events.got), len(*sent), len(email.got))
 	}
 }

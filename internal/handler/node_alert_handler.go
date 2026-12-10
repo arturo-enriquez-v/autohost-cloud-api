@@ -69,7 +69,7 @@ func (h *NodeAlertHandler) GetByNode(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, node.ErrNodeAlertNotFound) {
 			// Return empty config (node has no alerts configured yet)
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(&node.NodeAlert{NodeID: nodeID})
+			json.NewEncoder(w).Encode(&node.NodeAlert{NodeID: nodeID, AlertOnBackupFailure: true})
 			return
 		}
 		http.Error(w, "could not fetch alert config", http.StatusInternalServerError)
@@ -93,6 +93,8 @@ type upsertAlertRequest struct {
 	RAMThreshold     *float32 `json:"ram_threshold"`
 	DiskThreshold    *float32 `json:"disk_threshold"`
 	AlertOnOffline   bool     `json:"alert_on_offline"`
+	// Omitted: keep the saved value, or on (the default) for a new config.
+	AlertOnBackupFailure *bool `json:"alert_on_backup_failure"`
 }
 
 func (h *NodeAlertHandler) UpsertByNode(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +152,14 @@ func (h *NodeAlertHandler) UpsertByNode(w http.ResponseWriter, r *http.Request) 
 		RAMThreshold:     req.RAMThreshold,
 		DiskThreshold:    req.DiskThreshold,
 		AlertOnOffline:   req.AlertOnOffline,
+	}
+	switch {
+	case req.AlertOnBackupFailure != nil:
+		alert.AlertOnBackupFailure = *req.AlertOnBackupFailure
+	case existing != nil:
+		alert.AlertOnBackupFailure = existing.AlertOnBackupFailure
+	default:
+		alert.AlertOnBackupFailure = true
 	}
 
 	result, err := h.service.Upsert(alert)

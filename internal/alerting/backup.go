@@ -54,7 +54,7 @@ func NewBackupAlerter(nodes NodeLookup, configs NodeAlertConfigs, events AlertEv
 }
 
 // BackupFailed records an alert event for the backup's owner and sends it to the node's Telegram chat (if
-// configured) and by email.
+// configured) and by email, unless the node's alert config turned backup alerts off.
 func (a *BackupAlerter) BackupFailed(rec *apps.BackupRecord) {
 	nodeName := rec.NodeID
 	if a.nodes != nil {
@@ -80,8 +80,18 @@ func (a *BackupAlerter) BackupFailed(rec *apps.BackupRecord) {
 		}
 	}
 
-	if a.configs != nil && a.telegram != nil {
-		if cfg, err := a.configs.FindByNodeID(rec.NodeID); err == nil && cfg.TelegramBotToken != "" && cfg.TelegramChatID != "" {
+	var cfg *node.NodeAlert
+	if a.configs != nil {
+		if c, err := a.configs.FindByNodeID(rec.NodeID); err == nil {
+			cfg = c
+		}
+	}
+	if cfg != nil && !cfg.AlertOnBackupFailure {
+		return
+	}
+
+	if cfg != nil && a.telegram != nil {
+		if cfg.TelegramBotToken != "" && cfg.TelegramChatID != "" {
 			msg := fmt.Sprintf("🔴 <b>AutoHost backup failed</b>\nNode: <b>%s</b>\nContainer: <code>%s</code>\n%s",
 				html.EscapeString(nodeName), html.EscapeString(rec.ContainerName), html.EscapeString(reason))
 			if err := a.telegram(cfg.TelegramBotToken, cfg.TelegramChatID, msg); err != nil {

@@ -10196,6 +10196,11 @@ components:
           type: [number, "null"]
         alert_on_offline:
           type: boolean
+        alert_on_backup_failure:
+          type: boolean
+          description: |
+            Send failed scheduled backups to the Telegram chat and by email to the backup's owner. The alert
+            event is recorded either way. Omitted keeps the saved value, or `true` for a new config.
 
     NodeAlertConfig:
       type: object
@@ -10225,6 +10230,9 @@ components:
           type: [number, "null"]
         alert_on_offline:
           type: boolean
+        alert_on_backup_failure:
+          type: boolean
+          description: Failed scheduled backups go to Telegram and email. `true` when the node has no config.
         created_at:
           type: string
           format: date-time

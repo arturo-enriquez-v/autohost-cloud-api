@@ -214,3 +214,39 @@ func TestNodeAlertHandler_TestUsesSavedConfig(t *testing.T) {
 		t.Fatalf("no saved config: status = %d, want 400", rec.Code)
 	}
 }
+
+// alert_on_backup_failure: omitted keeps the saved value, or turns it on for a new config.
+func TestNodeAlertHandler_UpsertBackupFailureSwitch(t *testing.T) {
+	cases := []struct {
+		name   string
+		stored *node.NodeAlert
+		body   string
+		want   bool
+	}{
+		{"new config, omitted", nil, `{"alert_on_offline":true}`, true},
+		{"saved off, omitted", &node.NodeAlert{NodeID: "node-123"}, `{"alert_on_offline":true}`, false},
+		{"saved on, omitted", &node.NodeAlert{NodeID: "node-123", AlertOnBackupFailure: true}, `{}`, true},
+		{"turned off", &node.NodeAlert{NodeID: "node-123", AlertOnBackupFailure: true}, `{"alert_on_backup_failure":false}`, false},
+		{"turned on", &node.NodeAlert{NodeID: "node-123"}, `{"alert_on_backup_failure":true}`, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newAlertFixture(t, c.stored)
+			f.alerts.capture = true
+			rec := f.do(t, http.MethodPut, "user-1", "/v1/node-alerts/node-123", c.body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+			}
+			if f.alerts.saved == nil || f.alerts.saved.AlertOnBackupFailure != c.want {
+				t.Fatalf("saved %+v, want alert_on_backup_failure %v", f.alerts.saved, c.want)
+			}
+		})
+	}
+
+	// A node without a config reports the default.
+	f := newAlertFixture(t, nil)
+	rec := f.do(t, http.MethodGet, "user-1", "/v1/node-alerts/node-123", "")
+	if !strings.Contains(rec.Body.String(), `"alert_on_backup_failure":true`) {
+		t.Fatalf("GET without a config = %s", rec.Body.String())
+	}
+}
