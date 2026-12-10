@@ -313,21 +313,6 @@ func (s *NodeAgentServer) resumeNodeState(nodeID string, connectedAt time.Time) 
 	s.resumePendingJobs(nodeID, connectedAt)
 }
 
-// ---- ReportMetrics (kept for backward compat — unary) -----------------------
-
-func (s *NodeAgentServer) ReportMetrics(
-	ctx context.Context,
-	req *pb.MetricRequest,
-) (*pb.MetricResponse, error) {
-	nodeID, err := s.nodeIDFromCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	log.Printf("[gRPC] ReportMetrics from node %s: CPU %.2f%%", nodeID, req.GetCpuUsagePercent())
-	return &pb.MetricResponse{Success: true}, nil
-}
-
 // ---- Live metrics SSE subscription -----------------------------------------
 
 // shouldPersistMetric returns true if enough time has passed since the last

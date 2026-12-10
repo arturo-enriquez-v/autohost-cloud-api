@@ -24,12 +24,6 @@ enum CommandType {
   COMMAND_TYPE_SWARM       = 3;  // Docker Swarm operation for clusters.
 }
 
-// ProfileType selects what the agent should sample. Unused: see RequestProfilePayload.
-enum ProfileType {
-  PROFILE_TYPE_HEAP = 0;  // Heap / memory allocation snapshot (instantaneous).
-  PROFILE_TYPE_CPU  = 1;  // CPU sampling for duration_seconds.
-}
-
 // Final state of a job. The agent only reports COMPLETED or FAILED; RUNNING is never sent.
 enum JobStatus {
   JOB_STATUS_RUNNING   = 0;
@@ -58,13 +52,15 @@ message RegisterCommandsResponse {
 
 // Everything the agent sends on the Connect stream. Exactly one payload is set.
 message NodeMessage {
+  reserved 6;  // Was profile_data (pprof profiling, never used).
+  reserved "profile_data";
+
   oneof payload {
     JobResultPayload             job_result       = 1;   // Result of an ExecuteJobPayload.
     HeartbeatPayload             heartbeat        = 2;   // Every 30 s.
     LogEntryPayload              log_entry        = 3;   // One per journald line while a log stream is active.
     MetricPayload                metric           = 4;   // Every 5 s.
     HealthCheckResultPayload     health_result    = 5;   // After each health check run.
-    ProfileDataPayload           profile_data     = 6;   // Unused.
     ContainerListPayload         container_list   = 7;   // While a container stream is active.
     LogDiagnosticPayload         log_diagnostic   = 8;   // Result of a CollectLogsPayload.
     NetworkStatsPayload          network_stats    = 9;   // Result of a RequestNetworkStatsPayload.
@@ -77,13 +73,15 @@ message NodeMessage {
 
 // Everything the API sends on the Connect stream. Exactly one payload is set.
 message ServerMessage {
+  reserved 6;  // Was request_profile (pprof profiling, never used).
+  reserved "request_profile";
+
   oneof payload {
     ExecuteJobPayload           execute_job            = 1;   // Run a job; answered with JobResultPayload.
     StreamLogsPayload           stream_logs            = 2;   // Start following journald.
     StopLogsPayload             stop_logs              = 3;   // Stop following journald.
     ConfigureHealthCheckPayload configure_health_check = 4;   // Create or update a health check.
     StopHealthCheckPayload      stop_health_check      = 5;   // Remove a health check.
-    RequestProfilePayload       request_profile        = 6;   // Unused.
     StreamContainersPayload     stream_containers      = 7;   // Start reporting containers.
     StopContainersPayload       stop_containers        = 8;   // Stop reporting containers.
     CollectLogsPayload          collect_logs           = 9;   // Collect logs for a diagnostic.
@@ -374,44 +372,6 @@ message FileOperationResponsePayload {
   repeated FileEntryInfo entries    = 4;  // For FILE_OP_LIST.
 }
 
-// ─── Profiling (unused) ──────────────────────────────────────────────────────
-
-// Unused: the API never sends it and ignores ProfileDataPayload. Kept so old peers still parse.
-message RequestProfilePayload {
-  string      request_id       = 1;  // Correlation ID (UUID).
-  ProfileType profile_type     = 2;
-  int32       duration_seconds = 3;  // Only for PROFILE_TYPE_CPU (0 = 30 s).
-}
-
-// Unused: see RequestProfilePayload.
-message ProfileDataPayload {
-  string      request_id   = 1;  // From RequestProfilePayload.
-  ProfileType profile_type = 2;
-  bytes       data         = 3;  // Raw pprof output.
-  string      error        = 4;  // Non-empty when collection failed.
-}
-
-// ─── ReportMetrics (legacy) ──────────────────────────────────────────────────
-
-// Same fields as MetricPayload. Legacy: current agents send MetricPayload on Connect instead.
-message MetricRequest {
-  float  cpu_usage_percent    = 1;
-  uint64 ram_total_bytes      = 2;
-  uint64 ram_used_bytes       = 3;
-  uint64 ram_available_bytes  = 4;
-  float  ram_usage_percent    = 5;
-  uint64 disk_total_bytes     = 6;
-  uint64 disk_used_bytes      = 7;
-  uint64 disk_available_bytes = 8;
-  float  disk_usage_percent   = 9;
-  int64  uptime_seconds       = 10;
-  float  cpu_temp_celsius     = 11;
-}
-
-message MetricResponse {
-  bool success = 1;  // Always true once authenticated.
-}
-
 // ─── Service ─────────────────────────────────────────────────────────────────
 
 service NodeAgentService {
@@ -424,7 +384,4 @@ service NodeAgentService {
   // stream ends. The API re-checks the node's enrollment every minute and closes the stream with
   // UNAUTHENTICATED if the node was deleted or its tokens revoked.
   rpc Connect(stream NodeMessage) returns (stream ServerMessage);
-
-  // Legacy: only authenticates and logs the sample; nothing is stored. Use MetricPayload on Connect.
-  rpc ReportMetrics(MetricRequest) returns (MetricResponse);
 }

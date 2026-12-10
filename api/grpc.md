@@ -35,7 +35,6 @@ Authentication failures return `UNAUTHENTICATED` (missing, unknown or revoked to
 |---|---|---|
 | `RegisterCommands` | client stream → one response | Announces the agent's commands. |
 | `Connect` | bidirectional stream | The agent's session: everything else. |
-| `ReportMetrics` | unary | Legacy. Only authenticates and logs; current agents use `Connect`. |
 
 ## Connection lifecycle
 
@@ -152,11 +151,6 @@ browser ◀─WS─ API ◀─ TerminalOutputPayload ─────────
 browser ─WS─▶ API ── CloseTerminalPayload ──────────▶ agent  (user closed it)
 browser ◀─WS─ API ◀─ TerminalClosedPayload ───────── agent  (shell exited or failed)
 ```
-
-### Unused messages
-
-`RequestProfilePayload` / `ProfileDataPayload` (pprof profiling) are defined but the API never sends the
-request and ignores the response. `ReportMetrics` is kept for old agents.
 
 ## Changing the protocol
 
