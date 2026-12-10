@@ -137,7 +137,8 @@ reloads the monitor from the database and sends the payload.
 
 Each `ConfigureHealthCheckPayload` (re)starts the check: the agent runs it right away, then every
 `interval_seconds`, and sends a `HealthCheckResultPayload` after each run. It keeps the consecutive failure
-count across restarts, applies auto-heal itself and reports the updated `auto_heal_state`, which the API
+count across restarts of the check; a restarted agent resumes it from `consecutive_failures`, the count the
+API last stored. It applies auto-heal itself and reports the updated `auto_heal_state`, which the API
 stores and sends back on the next configuration.
 
 ### Web terminal

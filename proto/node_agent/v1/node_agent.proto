@@ -230,6 +230,8 @@ message ConfigureHealthCheckPayload {
   bool   enabled              = 10;
   string auto_heal_config     = 11;  // JSON of the monitor's auto-heal configuration; empty when off.
   string auto_heal_state      = 12;  // JSON of the last auto-heal state the API stored, to resume it.
+  int32  consecutive_failures = 13;  // Failures the API last stored. A restarted agent resumes the count
+                                     // from here, so a service that is still down does not alert again.
 }
 
 // Remove a service monitor from the agent. Sent when the monitor is deleted.
