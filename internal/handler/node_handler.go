@@ -36,7 +36,6 @@ func (h *NodeHandler) Routes() chi.Router {
 
 	r.Get("/", h.List)
 	r.Get("/with-metrics", h.ListWithMetrics)
-	r.Put("/", h.Update) // Deprecated: use PUT /{id}. Kept for clients that send the ID in the body.
 	r.Get("/{id}", h.Get)
 	r.Put("/{id}", h.UpdateByID)
 	r.Delete("/{id}", h.Delete)
@@ -215,21 +214,6 @@ func (h *NodeHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.RespondJSON(w, http.StatusOK, result)
-}
-
-// Update renames the node whose ID is sent in the body.
-//
-// Deprecated: use UpdateByID (PUT /v1/nodes/{id}).
-func (h *NodeHandler) Update(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		ID       string `json:"id"`
-		Hostname string `json:"hostname"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		response.RespondError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	h.updateNode(w, r, input.ID, input.Hostname)
 }
 
 // UpdateByID renames the node identified in the URL. PUT /v1/nodes/{id}  {"hostname": "..."}

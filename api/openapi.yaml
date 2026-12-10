@@ -702,43 +702,6 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/InternalErrorJSON"
-    put:
-      tags: [Nodes]
-      operationId: updateNodeLegacy
-      summary: Rename a node (ID in the body)
-      deprecated: true
-      description: Use `PUT /v1/nodes/{id}` instead. Same behavior, but the node ID is sent in the body.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [id]
-              properties:
-                id:
-                  type: string
-                  format: uuid
-                hostname:
-                  type: string
-      responses:
-        "200":
-          description: The updated node (without the caller's `role_preset`/`permissions`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Node"
-        "400":
-          $ref: "#/components/responses/BadRequestJSON"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/ForbiddenJSON"
-        "404":
-          $ref: "#/components/responses/NodeNotFoundJSON"
-        "500":
-          $ref: "#/components/responses/InternalErrorJSON"
-
   /v1/nodes/with-metrics:
     get:
       tags: [Nodes]
@@ -3302,76 +3265,6 @@ paths:
         agent enrolls. A VM still provisioning after 30 minutes becomes `error` with the reason in
         `error_message`. Out-of-range specs are clamped
         (1–64 vCPUs, 512 MB–256 GB RAM, 5–2000 GB disk); missing ones get defaults.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateVMRequest"
-      responses:
-        "201":
-          description: VM created, being provisioned.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/VM"
-        "400":
-          description: Invalid name or malformed JSON.
-          content:
-            text/plain:
-              schema:
-                type: string
-                examples: ["invalid vm specifications: name must be 1-64 chars [a-zA-Z0-9_-]"]
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          description: The host node does not exist.
-          content:
-            text/plain:
-              schema:
-                type: string
-                examples: [host node not found]
-        "409":
-          description: A VM with this name already exists on the host.
-          content:
-            text/plain:
-              schema:
-                type: string
-        "500":
-          $ref: "#/components/responses/InternalError"
-
-  /v1/node-vms/{nodeId}:
-    parameters:
-      - $ref: "#/components/parameters/NodeIDPathNodeId"
-    get:
-      operationId: listNodeVMsLegacy
-      deprecated: true
-      description: Use `GET /v1/nodes/{nodeId}/vms`.
-      tags: [Virtual machines]
-      summary: List a node's virtual machines
-      responses:
-        "200":
-          description: The VMs hosted on the node.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/VM"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "500":
-          $ref: "#/components/responses/InternalError"
-    post:
-      operationId: createVMLegacy
-      deprecated: true
-      tags: [Virtual machines]
-      summary: Create a virtual machine
-      description: Use `POST /v1/nodes/{nodeId}/vms`.
       requestBody:
         required: true
         content:

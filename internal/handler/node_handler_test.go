@@ -27,7 +27,6 @@ func TestNodeHandler_UpdateByID(t *testing.T) {
 
 	for _, tc := range []struct{ name, method, url, body string }{
 		{"ID in the URL", http.MethodPut, "/v1/nodes/node_owned_by_a", `{"hostname":"renamed"}`},
-		{"deprecated ID in the body", http.MethodPut, "/v1/nodes", `{"id":"node_owned_by_a","hostname":"renamed"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := doNodeRequest(t, tc.method, tc.url, tc.body, ownerToken)

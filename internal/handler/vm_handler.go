@@ -30,17 +30,6 @@ func (h *VMHandler) SetRBACService(rbac *identity.RBACService) {
 	h.rbacSvc = rbac
 }
 
-// NodeVMRoutes mounts routes scoped to a host node (/node-vms/{nodeId} or /nodes/{nodeId}/vms).
-func (h *VMHandler) NodeVMRoutes() http.Handler {
-	r := chi.NewRouter()
-	r.Group(func(protected chi.Router) {
-		protected.Use(middleware.Auth)
-		protected.With(h.nodePerm(identity.PermVMsManage)).Post("/{nodeId}", h.createVM)
-		protected.With(h.nodePerm(identity.PermVMsRead)).Get("/{nodeId}", h.listVMs)
-	})
-	return r
-}
-
 // NodeScopedVMRoutes is mounted under /nodes/{nodeId}/vms, where the node ID comes from the parent route.
 func (h *VMHandler) NodeScopedVMRoutes() http.Handler {
 	r := chi.NewRouter()
