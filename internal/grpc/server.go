@@ -32,10 +32,13 @@ import (
 type NodeAgentServer struct {
 	pb.UnimplementedNodeAgentServiceServer
 
-	authSvc            *identity.AuthService
-	notificationSvc    *identity.NotificationService
-	serviceMonitorSvc  *apps.ServiceMonitorService
-	alertSvc           *node.NodeAlertService
+	authSvc           *identity.AuthService
+	notificationSvc   *identity.NotificationService
+	serviceMonitorSvc *apps.ServiceMonitorService
+	alertSvc          *node.NodeAlertService
+	// monitorResultMu handles one health check result per monitor at a time: each comes in its own
+	// goroutine and is compared with the monitor's stored state.
+	monitorResultMu    keyedMutex
 	alertEventSvc      *node.AlertEventService
 	marketplaceRepo    apps.MarketplaceRepository
 	tokenSvc           *node.NodeTokenService
@@ -344,6 +347,8 @@ func (s *NodeAgentServer) handleHealthCheckResult(nodeID string, r *pb.HealthChe
 	if s.serviceMonitorSvc == nil {
 		return
 	}
+	unlock := s.monitorResultMu.lock(r.GetMonitorId())
+	defer unlock()
 
 	monitor, err := s.serviceMonitorSvc.FindByID(r.GetMonitorId())
 	if err != nil {
