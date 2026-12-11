@@ -28,6 +28,7 @@ type RouterParams struct {
 	AuthHandler             *handler.AuthHandler
 	APITokenHandler         *handler.APITokenHandler  `optional:"true"`
 	APITokenService         *identity.APITokenService `optional:"true"`
+	OAuthHandler            *handler.OAuthHandler     `optional:"true"`
 	UserHandler             *handler.UserHandler      `optional:"true"`
 	RBACService             *identity.RBACService
 	NodeService             *node.NodeService `optional:"true"`
@@ -196,8 +197,17 @@ func NewRouter(p RouterParams) *chi.Mux {
 			log.Printf("[ERROR] mcp: disabled, could not load the OpenAPI spec: %v", err)
 		} else {
 			mcpHandler = h
-			r.With(handlerMiddleware.AuthIdentity).Post("/mcp", h.ServeHTTP)
+			r.With(handler.MCPAuthChallenge, handlerMiddleware.AuthIdentity).Post("/mcp", h.ServeHTTP)
 		}
+	}
+
+	// OAuth authorization server for MCP clients that cannot take a pasted token (claude.ai connectors).
+	// Its consent endpoints are under /v1/oauth.
+	if mcpHandler != nil && p.OAuthHandler != nil {
+		r.Get("/.well-known/oauth-protected-resource", p.OAuthHandler.ProtectedResourceMetadata)
+		r.Get("/.well-known/oauth-protected-resource/mcp", p.OAuthHandler.ProtectedResourceMetadata)
+		r.Get("/.well-known/oauth-authorization-server", p.OAuthHandler.AuthorizationServerMetadata)
+		r.Mount("/oauth", p.OAuthHandler.Routes())
 	}
 
 	nodeAuthMiddleware := handlerMiddleware.NodeAuth(p.NodeTokenService)
@@ -211,6 +221,9 @@ func NewRouter(p RouterParams) *chi.Mux {
 		r.Mount("/auth", p.AuthHandler.Routes())
 		if p.APITokenHandler != nil {
 			r.Mount("/api-tokens", p.APITokenHandler.Routes())
+		}
+		if mcpHandler != nil && p.OAuthHandler != nil {
+			r.Mount("/oauth", p.OAuthHandler.ConsentRoutes())
 		}
 		if p.UserHandler != nil {
 			r.Mount("/users", p.UserHandler.Routes())

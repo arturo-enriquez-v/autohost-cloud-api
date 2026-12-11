@@ -58,13 +58,23 @@ tags:
 
       Client setup (Claude Code):
       `claude mcp add --transport http autohost https://<api>/mcp --header "Authorization: Bearer ahp_..."`.
-      A `read` token gives a read-only assistant; `custom` limits it to chosen node permissions.
+      A `read` token gives a read-only assistant; `custom` limits it to chosen node permissions. Clients
+      without a header option (claude.ai) connect with OAuth instead: see the OAuth tag.
   - name: Auth
     description: Registration, login, token refresh and the current user's profile.
   - name: API tokens
     description: |
       Personal API tokens: long-lived, revocable credentials for scripts and MCP clients. Managing them
       requires a session login; an API token cannot list, create or revoke tokens.
+  - name: OAuth
+    description: |
+      OAuth 2.1 authorization server for MCP clients that cannot take a pasted token, such as claude.ai
+      connectors: add `https://<api>/mcp` as a connector and the client finds this server through the
+      `WWW-Authenticate` header of `/mcp`, registers itself, sends the user to the panel to approve it and
+      gets a 1-hour access token (an `ahp_` API token with the scope the user chose) plus a rotating
+      30-day refresh token. The API must be reachable over HTTPS from the client (for claude.ai, from the
+      internet). Protocol endpoints answer errors as `{"error": "<code>", "error_description": "..."}`.
+      Served only when MCP is enabled.
   - name: Nodes
     description: |
       Machines running the AutoHost agent. Listings only include nodes the caller can read: admins see every
@@ -262,7 +272,9 @@ paths:
         `POST` is served (no server-initiated SSE stream). The credential must be in the `Authorization`
         header (session JWT or personal API token); cookies and query tokens are refused so a web page
         cannot drive it with the user's browser session. A `read` token is accepted here even though this is
-        a POST: its scope is enforced on each operation `execute_endpoint` runs.
+        a POST: its scope is enforced on each operation `execute_endpoint` runs. A 401 carries
+        `WWW-Authenticate: Bearer resource_metadata="<api>/.well-known/oauth-protected-resource/mcp"` so
+        OAuth clients can start the authorization flow.
       security:
         - bearerAuth: []
       requestBody:
@@ -311,12 +323,437 @@ paths:
                 type: object
         "401":
           description: Missing or invalid credentials, or credentials not in the `Authorization` header.
+          headers:
+            WWW-Authenticate:
+              description: Points OAuth clients to the protected resource metadata.
+              schema:
+                type: string
+                examples: ['Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp"']
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
               example:
                 error: "unauthorized: send the token in the Authorization header"
+
+  /.well-known/oauth-protected-resource:
+    get:
+      tags: [OAuth]
+      operationId: getOAuthProtectedResourceMetadata
+      summary: Protected resource metadata of the API (RFC 9728)
+      description: |
+        Says which authorization server issues tokens for this API. URLs are built from the request's host
+        and `X-Forwarded-Proto`, so they match the address the client used. Served only when MCP is enabled.
+      security: []
+      responses:
+        "200":
+          description: Metadata, with `resource` set to the API's base URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthProtectedResourceMetadata"
+
+  /.well-known/oauth-protected-resource/mcp:
+    get:
+      tags: [OAuth]
+      operationId: getOAuthMcpResourceMetadata
+      summary: Protected resource metadata of /mcp (RFC 9728)
+      description: |
+        The metadata `/mcp` points to in the `WWW-Authenticate` header of its 401 responses. `resource` is
+        the URL of `/mcp`.
+      security: []
+      responses:
+        "200":
+          description: Metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthProtectedResourceMetadata"
+
+  /.well-known/oauth-authorization-server:
+    get:
+      tags: [OAuth]
+      operationId: getOAuthAuthorizationServerMetadata
+      summary: Authorization server metadata (RFC 8414)
+      description: |
+        Endpoints and capabilities of the authorization server: public clients only
+        (`token_endpoint_auth_method` `none`), authorization code with PKCE S256, refresh tokens and dynamic
+        client registration.
+      security: []
+      responses:
+        "200":
+          description: Metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [issuer, authorization_endpoint, token_endpoint, registration_endpoint]
+                properties:
+                  issuer:
+                    type: string
+                    examples: [https://api.example.com]
+                  authorization_endpoint:
+                    type: string
+                  token_endpoint:
+                    type: string
+                  registration_endpoint:
+                    type: string
+                  revocation_endpoint:
+                    type: string
+                  response_types_supported:
+                    type: array
+                    items:
+                      type: string
+                  grant_types_supported:
+                    type: array
+                    items:
+                      type: string
+                  code_challenge_methods_supported:
+                    type: array
+                    items:
+                      type: string
+                  token_endpoint_auth_methods_supported:
+                    type: array
+                    items:
+                      type: string
+                  revocation_endpoint_auth_methods_supported:
+                    type: array
+                    items:
+                      type: string
+                  scopes_supported:
+                    type: array
+                    items:
+                      type: string
+
+  /oauth/register:
+    post:
+      tags: [OAuth]
+      operationId: registerOAuthClient
+      summary: Register an OAuth client (RFC 7591)
+      description: |
+        Dynamic client registration for public clients. Redirect URIs must be `https`, or `http` on a
+        loopback address (any port matches later, as RFC 8252 asks). Only `token_endpoint_auth_method`
+        `none`, the `authorization_code` and `refresh_token` grants and the `code` response type are
+        accepted. Rate limited to 30 registrations per hour per client IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [redirect_uris]
+              properties:
+                client_name:
+                  type: string
+                  maxLength: 100
+                  description: Shown on the consent screen and as the grant's name in the token list. Defaults to "MCP client".
+                  examples: [Claude]
+                redirect_uris:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: string
+                  examples: [[https://claude.ai/api/mcp/auth_callback]]
+                token_endpoint_auth_method:
+                  type: string
+                  enum: [none]
+                grant_types:
+                  type: array
+                  items:
+                    type: string
+                    enum: [authorization_code, refresh_token]
+                response_types:
+                  type: array
+                  items:
+                    type: string
+                    enum: [code]
+      responses:
+        "201":
+          description: Registered.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client_id, client_id_issued_at, client_name, redirect_uris, token_endpoint_auth_method]
+                properties:
+                  client_id:
+                    type: string
+                    examples: [ahc_5d41402abc4b2a76b9719d911017c592]
+                  client_id_issued_at:
+                    type: integer
+                    description: Unix time.
+                  client_name:
+                    type: string
+                  redirect_uris:
+                    type: array
+                    items:
+                      type: string
+                  grant_types:
+                    type: array
+                    items:
+                      type: string
+                  response_types:
+                    type: array
+                    items:
+                      type: string
+                  token_endpoint_auth_method:
+                    type: string
+                    const: none
+        "400":
+          description: Unacceptable metadata (`invalid_client_metadata`) or redirect URI (`invalid_redirect_uri`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_redirect_uri
+                error_description: redirect_uri must be https, or http on a loopback address, without a fragment
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: server_error
+                error_description: could not register the client
+
+  /oauth/authorize:
+    get:
+      tags: [OAuth]
+      operationId: oauthAuthorize
+      summary: Start an authorization (browser)
+      description: |
+        The authorization endpoint. The browser is redirected to the panel's consent page
+        (`<FRONTEND_URL>/oauth/consent`, or the API's host on port 3000 without `FRONTEND_URL`) with the
+        same parameters; the panel answers it through `POST /v1/oauth/authorize`. An unknown `client_id` or
+        an unregistered `redirect_uri` is answered here with 400; other errors are sent to the client's
+        `redirect_uri` as `error` and `error_description`.
+      security: []
+      parameters:
+        - name: client_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: redirect_uri
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: response_type
+          in: query
+          required: true
+          schema:
+            type: string
+            const: code
+        - name: code_challenge
+          in: query
+          required: true
+          description: PKCE challenge, base64url SHA-256 of the verifier.
+          schema:
+            type: string
+        - name: code_challenge_method
+          in: query
+          required: true
+          schema:
+            type: string
+            const: S256
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: scope
+          in: query
+          description: Requested scope (`read` or `write`); a hint, the user chooses on the consent screen.
+          schema:
+            type: string
+        - name: resource
+          in: query
+          description: Resource indicator (RFC 8707). Must be the API's base URL or its `/mcp` URL.
+          schema:
+            type: string
+      responses:
+        "302":
+          description: To the consent page, or back to the client's `redirect_uri` with an error.
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          description: Unknown client or unregistered `redirect_uri`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_request
+                error_description: redirect_uri is not registered for this client
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: server_error
+                error_description: could not process the authorization request
+
+  /oauth/token:
+    post:
+      tags: [OAuth]
+      operationId: oauthToken
+      summary: Exchange a code or refresh token for tokens
+      description: |
+        `authorization_code` redeems a code (once, within 5 minutes) with its PKCE `code_verifier`;
+        `refresh_token` renews a grant. Both return an access token, a personal API token (`ahp_...`) that
+        acts as the user with the scope they approved and lasts 1 hour, and a refresh token (`ahr_...`)
+        valid for 30 days. Each refresh rotates both tokens: the old ones stop working. The grant is listed
+        in `GET /v1/api-tokens` under the client's name and revoked like any token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type, client_id]
+              properties:
+                grant_type:
+                  type: string
+                  enum: [authorization_code, refresh_token]
+                client_id:
+                  type: string
+                  description: May also come as the user of HTTP Basic authentication.
+                code:
+                  type: string
+                redirect_uri:
+                  type: string
+                  description: The one used in the authorization request.
+                code_verifier:
+                  type: string
+                resource:
+                  type: string
+                refresh_token:
+                  type: string
+      responses:
+        "200":
+          description: Tokens.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, token_type, expires_in, refresh_token, scope]
+                properties:
+                  access_token:
+                    type: string
+                    examples: [ahp_3f9a1c2e...]
+                  token_type:
+                    type: string
+                    const: Bearer
+                  expires_in:
+                    type: integer
+                    examples: [3600]
+                  refresh_token:
+                    type: string
+                    examples: [ahr_9b2d...]
+                  scope:
+                    type: string
+                    enum: [read, custom, write]
+        "400":
+          description: |
+            `invalid_grant` (unknown, expired or used code or refresh token, PKCE mismatch, another client's
+            grant, revoked grant or deactivated user), `unsupported_grant_type` or `invalid_request`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_grant
+                error_description: invalid, expired or revoked grant
+        "401":
+          description: Missing `client_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_client
+                error_description: client_id is required
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: server_error
+                error_description: could not issue a token
+
+  /oauth/revoke:
+    post:
+      tags: [OAuth]
+      operationId: oauthRevoke
+      summary: Revoke a grant (RFC 7009)
+      description: |
+        Revokes the grant an access or refresh token belongs to, if it was issued to `client_id`. Unknown
+        tokens also answer 200.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token, client_id]
+              properties:
+                token:
+                  type: string
+                token_type_hint:
+                  type: string
+                  enum: [access_token, refresh_token]
+                client_id:
+                  type: string
+      responses:
+        "200":
+          description: Revoked, or nothing to revoke.
+        "400":
+          description: Missing `token`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_request
+                error_description: token is required
+        "401":
+          description: Missing `client_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_client
+                error_description: client_id is required
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: server_error
+                error_description: could not revoke the token
 
   /v1/auth/setup-status:
     get:
@@ -691,6 +1128,173 @@ paths:
                 $ref: "#/components/schemas/Error"
               example:
                 error: api token not found
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/oauth/authorize:
+    get:
+      tags: [OAuth]
+      operationId: describeOAuthAuthorization
+      summary: Describe an authorization request (consent screen)
+      description: |
+        For the panel's consent page: validates the parameters `GET /oauth/authorize` forwarded and says
+        which client is asking. Requires a session JWT in the `Authorization` header (no cookie, no API
+        token).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: client_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: redirect_uri
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: response_type
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code_challenge
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code_challenge_method
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: scope
+          in: query
+          schema:
+            type: string
+        - name: resource
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The request is valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client_id, client_name, redirect_uri, redirect_host, requested_scope]
+                properties:
+                  client_id:
+                    type: string
+                  client_name:
+                    type: string
+                    examples: [Claude]
+                  redirect_uri:
+                    type: string
+                  redirect_host:
+                    type: string
+                    description: Host the browser returns to; show it so the user can tell who is asking.
+                    examples: [claude.ai]
+                  requested_scope:
+                    type: string
+                    description: Scope the client asked for; empty if none.
+        "400":
+          description: Unregistered `redirect_uri` or invalid parameters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid authorization request: code_challenge_method must be 'S256'"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SessionRequired"
+        "404":
+          description: Unknown `client_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: unknown client_id
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [OAuth]
+      operationId: decideOAuthAuthorization
+      summary: Approve or deny an authorization request
+      description: |
+        Records the user's answer and returns where to send the browser: the client's `redirect_uri` with a
+        `code` (valid 5 minutes, single use) or with `error=access_denied`, plus `state`. The user grants a
+        scope as for a personal API token (`read`, `custom` with `permissions`, or `write`); approving a
+        client again replaces its previous grant. Requires a session JWT in the `Authorization` header.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_id, redirect_uri, response_type, code_challenge, code_challenge_method, approve]
+              properties:
+                client_id:
+                  type: string
+                redirect_uri:
+                  type: string
+                response_type:
+                  type: string
+                code_challenge:
+                  type: string
+                code_challenge_method:
+                  type: string
+                state:
+                  type: string
+                resource:
+                  type: string
+                approve:
+                  type: boolean
+                scope:
+                  type: string
+                  enum: [read, custom, write]
+                  description: Required when `approve` is true.
+                permissions:
+                  type: array
+                  description: Node permissions, only for `custom` (see `CreateAPITokenRequest`).
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: Where to send the browser.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirect_to]
+                properties:
+                  redirect_to:
+                    type: string
+                    examples: ["https://claude.ai/api/mcp/auth_callback?code=aha_...&state=xyz"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SessionRequired"
+        "404":
+          description: Unknown `client_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: unknown client_id
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -8075,6 +8679,47 @@ components:
         revoked_at:
           type: string
           format: date-time
+        oauth_client_id:
+          type: string
+          description: |
+            Set on grants approved for an OAuth client (named after it). `expires_at` is then the current
+            1-hour access token's expiry; the client renews it until `refresh_expires_at`.
+        refresh_expires_at:
+          type: string
+          format: date-time
+
+    OAuthError:
+      type: object
+      description: OAuth error response (RFC 6749 section 5.2).
+      required: [error]
+      properties:
+        error:
+          type: string
+          examples: [invalid_grant]
+        error_description:
+          type: string
+
+    OAuthProtectedResourceMetadata:
+      type: object
+      required: [resource, authorization_servers]
+      properties:
+        resource:
+          type: string
+          examples: [https://api.example.com/mcp]
+        resource_name:
+          type: string
+        authorization_servers:
+          type: array
+          items:
+            type: string
+        scopes_supported:
+          type: array
+          items:
+            type: string
+        bearer_methods_supported:
+          type: array
+          items:
+            type: string
 
     CreateAPITokenRequest:
       type: object

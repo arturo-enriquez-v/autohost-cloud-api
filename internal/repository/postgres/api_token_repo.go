@@ -23,7 +23,8 @@ func NewAPITokenRepository(db *sqlx.DB) *APITokenRepository {
 	return &APITokenRepository{db: db}
 }
 
-const apiTokenColumns = `id, user_id, name, token_hash, token_prefix, scope, permissions, expires_at, created_at, last_used_at, revoked_at`
+const apiTokenColumns = `id, user_id, name, token_hash, token_prefix, scope, permissions, expires_at, created_at, last_used_at, revoked_at,
+	oauth_client_id, refresh_token_hash, refresh_expires_at`
 
 // apiTokenRow adds the TEXT[] permissions column, which sqlx cannot scan into a plain []string.
 type apiTokenRow struct {
@@ -82,11 +83,12 @@ func (r *APITokenRepository) ListByUser(ctx context.Context, userID string) ([]*
 	return tokens, nil
 }
 
+// CountActiveByUser counts the user's active personal tokens; OAuth grants (one per client) do not count.
 func (r *APITokenRepository) CountActiveByUser(ctx context.Context, userID string) (int, error) {
 	var n int
 	err := r.db.GetContext(ctx, &n, `
 		SELECT COUNT(*) FROM api_tokens
-		WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()`, userID)
+		WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW() AND oauth_client_id IS NULL`, userID)
 	if err != nil {
 		return 0, fmt.Errorf("count api tokens: %w", err)
 	}

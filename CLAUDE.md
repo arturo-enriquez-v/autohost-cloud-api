@@ -20,7 +20,8 @@ make spec-check          # tests de la spec ($refs, cobertura del router) y lint
 `SERVICE_MODE` = `all` | `http` | `grpc`. `API_DOCS_ENABLED=true` sirve `/docs` (Scalar) y `/openapi.yaml`.
 `/mcp` (MCP para asistentes, `MCP_ENABLED`, activo por defecto) sale de la spec: un endpoint documentado ya es
 una operación disponible por MCP, salvo los que `internal/mcpserver/index.go` bloquea (streaming, binarios,
-sesión, rutas de agente o públicas).
+sesión, rutas de agente o públicas). Los clientes sin cabecera (claude.ai) entran por OAuth
+(`identity/oauth.go`): `/.well-known/*`, `/oauth/*` y el consentimiento del panel en `/v1/oauth/authorize`.
 
 ## Estructura
 

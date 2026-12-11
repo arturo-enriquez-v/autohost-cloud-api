@@ -32,6 +32,7 @@ import (
 var RepositoryModule = fx.Provide(
 	fx.Annotate(postgres.NewAuthRepository, fx.As(new(identity.AuthRepository))),
 	fx.Annotate(postgres.NewAPITokenRepository, fx.As(new(identity.APITokenRepository))),
+	fx.Annotate(postgres.NewOAuthRepository, fx.As(new(identity.OAuthRepository))),
 	fx.Annotate(postgres.NewRBACRepository, fx.As(new(identity.RBACRepository))),
 	fx.Annotate(postgres.NewNodeRepository, fx.As(new(node.NodeRepository))),
 	fx.Annotate(postgres.NewNodeMetricRepository, fx.As(new(node.NodeMetricRepository))),
@@ -69,6 +70,7 @@ var RepositoryModule = fx.Provide(
 var ServiceModule = fx.Provide(
 	identity.NewAuthService,
 	identity.NewAPITokenService,
+	identity.NewOAuthService,
 	identity.NewRBACService,
 	node.NewNodeService,
 	node.NewNodeMetricService,
@@ -125,6 +127,7 @@ var ServiceModule = fx.Provide(
 var HandlerModule = fx.Provide(
 	handler.NewAuthHandler,
 	handler.NewAPITokenHandler,
+	handler.NewOAuthHandler,
 	handler.NewUserHandler,
 	handler.NewNodeHandler,
 	handler.NewNodeMetricHandler,

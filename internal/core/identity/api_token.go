@@ -64,6 +64,12 @@ type APIToken struct {
 	CreatedAt   time.Time  `db:"created_at" json:"created_at"`
 	LastUsedAt  *time.Time `db:"last_used_at" json:"last_used_at,omitempty"`
 	RevokedAt   *time.Time `db:"revoked_at" json:"revoked_at,omitempty"`
+
+	// Set on tokens issued through OAuth (see OAuthService): the client the user approved, and when the
+	// refresh token that renews the short-lived access token (ExpiresAt) stops working.
+	OAuthClientID    *string    `db:"oauth_client_id" json:"oauth_client_id,omitempty"`
+	RefreshTokenHash *string    `db:"refresh_token_hash" json:"-"`
+	RefreshExpiresAt *time.Time `db:"refresh_expires_at" json:"refresh_expires_at,omitempty"`
 }
 
 // CreateAPITokenInput is the request to create a token. ExpiresInDays nil means the default (90 days).
@@ -136,20 +142,9 @@ func (s *APITokenService) Create(ctx context.Context, userID string, in CreateAP
 	if utf8.RuneCountInString(name) > APITokenMaxNameLength {
 		return nil, ErrAPITokenNameTooLong
 	}
-	scope := strings.ToLower(strings.TrimSpace(in.Scope))
-	var perms []string
-	switch scope {
-	case APITokenScopeRead, APITokenScopeWrite:
-		if len(in.Permissions) > 0 {
-			return nil, ErrAPITokenInvalidPermission
-		}
-	case APITokenScopeCustom:
-		var err error
-		if perms, err = validateTokenPermissions(in.Permissions); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, ErrAPITokenInvalidScope
+	scope, perms, err := validateTokenScope(in.Scope, in.Permissions)
+	if err != nil {
+		return nil, err
 	}
 	days := APITokenDefaultTTLDays
 	if in.ExpiresInDays != nil {
@@ -227,6 +222,27 @@ func (s *APITokenService) Authenticate(ctx context.Context, raw string) (*APITok
 	}(t.ID)
 
 	return &APITokenPrincipal{TokenID: t.ID, Scope: t.Scope, Permissions: t.EffectivePermissions(), User: u}, nil
+}
+
+// validateTokenScope checks a token's scope and, for "custom", its permission list. It returns the
+// normalized scope and permissions.
+func validateTokenScope(scope string, perms []string) (string, []string, error) {
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	switch scope {
+	case APITokenScopeRead, APITokenScopeWrite:
+		if len(perms) > 0 {
+			return "", nil, ErrAPITokenInvalidPermission
+		}
+		return scope, nil, nil
+	case APITokenScopeCustom:
+		normalized, err := validateTokenPermissions(perms)
+		if err != nil {
+			return "", nil, err
+		}
+		return scope, normalized, nil
+	default:
+		return "", nil, ErrAPITokenInvalidScope
+	}
 }
 
 // validateTokenPermissions checks a custom token's list: every entry must be a known node permission
