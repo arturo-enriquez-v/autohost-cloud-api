@@ -28,7 +28,7 @@ func main() {
 	}
 
 	var invocations []any
-	invocations = append(invocations, func(_ *node.LocalNodeBootstrapper) {}, app.WireBackupReplication)
+	invocations = append(invocations, func(_ *node.LocalNodeBootstrapper) {}, app.WireBackupReplication, app.WireAppMigrations)
 
 	switch mode {
 	case "http", "api":

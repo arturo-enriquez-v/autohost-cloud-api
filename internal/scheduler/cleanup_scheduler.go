@@ -15,13 +15,24 @@ import (
 // CleanupScheduler periodically deletes expired data:
 // - log diagnostics: pending / rejected after 48 hours, approved after 30 days
 // - service health events: after apps.HealthEventRetention
+//
+// It also fails, every few minutes, the app migrations that stopped responding.
 type CleanupScheduler struct {
 	diagnosticSvc *node.LogDiagnosticService
 	monitorSvc    *apps.ServiceMonitorService
+	migrations    StaleMigrationSweeper
 }
 
-func NewCleanupScheduler(diagnosticSvc *node.LogDiagnosticService, monitorSvc *apps.ServiceMonitorService) *CleanupScheduler {
-	return &CleanupScheduler{diagnosticSvc: diagnosticSvc, monitorSvc: monitorSvc}
+// StaleMigrationSweeper fails app migrations without news for too long (apps.MigrationRunner).
+type StaleMigrationSweeper interface {
+	FailStale() (int, error)
+}
+
+// staleMigrationCheckInterval is how often stale app migrations are looked for.
+const staleMigrationCheckInterval = 10 * time.Minute
+
+func NewCleanupScheduler(diagnosticSvc *node.LogDiagnosticService, monitorSvc *apps.ServiceMonitorService, migrations *apps.MigrationRunner) *CleanupScheduler {
+	return &CleanupScheduler{diagnosticSvc: diagnosticSvc, monitorSvc: monitorSvc, migrations: migrations}
 }
 
 func (s *CleanupScheduler) Start(ctx context.Context) {
@@ -30,6 +41,8 @@ func (s *CleanupScheduler) Start(ctx context.Context) {
 
 	ticker := time.NewTicker(6 * time.Hour)
 	defer ticker.Stop()
+	migrationTicker := time.NewTicker(staleMigrationCheckInterval)
+	defer migrationTicker.Stop()
 
 	log.Println("[cleanup-scheduler] started, checking every 6 hours for expired data")
 
@@ -40,6 +53,8 @@ func (s *CleanupScheduler) Start(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.runCleanup(ctx)
+		case <-migrationTicker.C:
+			s.failStaleMigrations()
 		}
 	}
 }
@@ -60,5 +75,16 @@ func (s *CleanupScheduler) runCleanup(ctx context.Context) {
 		} else if deleted > 0 {
 			log.Printf("[cleanup-scheduler] purged %d old service health event(s)", deleted)
 		}
+	}
+}
+
+func (s *CleanupScheduler) failStaleMigrations() {
+	if s.migrations == nil {
+		return
+	}
+	if n, err := s.migrations.FailStale(); err != nil {
+		log.Printf("[ERROR] cleanup-scheduler: fail stale app migrations: %v", err)
+	} else if n > 0 {
+		log.Printf("[cleanup-scheduler] marked %d app migration(s) without news for %s as failed", n, apps.MigrationStaleAfter)
 	}
 }

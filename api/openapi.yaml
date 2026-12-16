@@ -212,6 +212,14 @@ tags:
     description: |
       Catalog of ready-made apps (Docker Compose templates) and their installation on nodes. Installing an app
       creates an `install_app` job; the app's status follows that job's result.
+  - name: App migrations
+    description: |
+      Moving or cloning an app installed from the marketplace to another node, with its configuration and
+      volumes. The source node packs the app (`app.export` job), the API copies the archive to the target
+      node, and the target installs it (`app.import` job); the migration's `status` follows those steps.
+      The app is stopped on the source while its data is packed: a clone starts it again right after, a
+      move leaves it stopped so it can be removed once the copy works. Caddy routes, tunnels, monitors and
+      backups of the app are not moved.
   - name: Usage
     description: Resource usage counters of the current user.
   - name: Alerts
@@ -3925,6 +3933,118 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/nodes/{nodeId}/migrations:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+    get:
+      operationId: listNodeAppMigrations
+      tags: [App migrations]
+      summary: List app migrations from or to a node
+      description: Requires `containers:read` on the node. The 50 newest migrations where the node is the
+        source or the target.
+      responses:
+        "200":
+          description: The migrations, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AppMigration"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: startAppMigration
+      tags: [App migrations]
+      summary: Move or clone an app to another node
+      description: |
+        Requires `containers:deploy` on this node (the source) and on the target node. The app must be
+        installed and `running` in the source's marketplace apps, the target must not have an app with the
+        same name, and both nodes must be online. The migration starts `exporting` and goes through
+        `transferring` and `importing` to `completed` or `failed`; follow it with `getAppMigration`. On
+        success the app is listed among the target's marketplace apps.
+        When a move fails after the export, the app is started again on the source.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartAppMigrationRequest"
+      responses:
+        "202":
+          description: Migration started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppMigration"
+        "400":
+          description: Malformed body, invalid app name, target or mode, or the target is the source node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "the source and target nodes must be different"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller lacks `containers:deploy` on the source or the target node, or one of them
+            does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "forbidden"
+        "404":
+          description: The source node has no installed app with this name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "app not found on the source node"
+        "409":
+          description: The target already has an app with this name, the app has a migration in progress, or
+            a node is offline.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "the target node already has an app with that name"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/nodes/{nodeId}/migrations/{migrationId}:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+      - $ref: "#/components/parameters/MigrationIDPath"
+    get:
+      operationId: getAppMigration
+      tags: [App migrations]
+      summary: Get an app migration
+      description: Requires `containers:read` on the node, which must be the migration's source or target.
+      responses:
+        "200":
+          description: The migration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppMigration"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AppMigrationNotFound"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -8070,6 +8190,14 @@ components:
       schema:
         type: string
         examples: [sh_k3j9x2]
+    MigrationIDPath:
+      name: migrationId
+      in: path
+      required: true
+      description: App migration ID.
+      schema:
+        type: string
+        format: uuid
     VMIDPath:
       name: vmId
       in: path
@@ -8322,6 +8450,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    AppMigrationNotFound:
+      description: No migration with this ID from or to this node.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "migration not found"
     VMNotFound:
       description: No VM with this ID.
       content:
@@ -9845,6 +9981,81 @@ components:
       type: string
       enum: [creating, provisioning, running, starting, stopping, stopped, error, destroyed]
 
+    StartAppMigrationRequest:
+      type: object
+      required: [app_name, target_node_id]
+      properties:
+        app_name:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+          description: Name of the app on the source node, as in its marketplace apps.
+          example: joplin
+        target_node_id:
+          type: string
+          format: uuid
+          description: Node to copy the app to.
+        mode:
+          type: string
+          enum: [clone, move]
+          default: clone
+          description: "`clone` starts the app again on the source once its data is packed; `move` leaves it
+            stopped there."
+    AppMigration:
+      type: object
+      required: [id, user_id, app_name, source_node_id, target_node_id, mode, status, warnings, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          description: User who started the migration.
+        app_name:
+          type: string
+        source_node_id:
+          type: string
+          format: uuid
+        target_node_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [clone, move]
+        status:
+          type: string
+          enum: [exporting, transferring, importing, completed, failed]
+        export_job_id:
+          type: string
+          format: uuid
+          description: The `app.export` job on the source node; its error explains a failed export.
+        import_job_id:
+          type: string
+          format: uuid
+          description: The `app.import` job on the target node; its error explains a failed import.
+        archive_size_bytes:
+          type: integer
+          format: int64
+          description: Size of the archive that holds the app, once exported.
+        warnings:
+          type: array
+          items:
+            type: string
+          description: What the copy may not carry or keep the same, as the nodes reported it (anonymous
+            volumes, bind mounts outside the app directory, a different architecture or image build).
+        error:
+          type: string
+          description: Why the migration failed, by step.
+          example: "the import failed on the target node"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
     VM:
       type: object
       required: [id, host_node_id, owner_id, name, vcpus, ram_mb, disk_gb, image, status, ip_address, cloud_init_user, created_at, updated_at]

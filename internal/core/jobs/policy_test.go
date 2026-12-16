@@ -65,6 +65,9 @@ func TestResolveUserJobPermission_Rejected(t *testing.T) {
 		{"app.start", `{"app_name":"../x"}`},
 		{"app.start", `{"app_name":"ok","extra":1}`},
 		{"app.unknown", `{"app_name":"ok"}`},
+		// App migrations only run through POST /v1/nodes/{nodeId}/migrations: app.import installs an archive.
+		{"app.export", `{"app_name":"ok"}`},
+		{"app.import", `{"app_name":"ok"}`},
 	}
 	for _, tc := range cases {
 		if perm, err := ResolveUserJobPermission(tc.name, tc.params); err == nil {

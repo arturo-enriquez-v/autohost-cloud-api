@@ -55,6 +55,7 @@ var RepositoryModule = fx.Provide(
 	fx.Annotate(postgres.NewNetworkStatRepository, fx.As(new(network.NetworkStatRepository))),
 	fx.Annotate(postgres.NewExternalLogRepository, fx.As(new(node.ExternalLogRepository))),
 	fx.Annotate(postgres.NewBackupRepository, fx.As(new(apps.BackupRepository))),
+	fx.Annotate(postgres.NewAppMigrationRepository, fx.As(new(apps.AppMigrationRepository))),
 	fx.Annotate(postgres.NewGatewayStateRepository, fx.As(new(network.GatewayStateStore))),
 	fx.Annotate(postgres.NewLogDiagnosticRepository, fx.As(new(node.LogDiagnosticRepository))),
 	fx.Annotate(postgres.NewClusterRepository, fx.As(new(infra.ClusterRepository))),
@@ -122,6 +123,10 @@ var ServiceModule = fx.Provide(
 			return infra.NewVMService(repo, nodeRepo, enrollSvc, jobService, grpc)
 		},
 	),
+	// App migrations dispatch through the gRPC server and copy archives with the file transfer service.
+	func(repo apps.AppMigrationRepository, jobService *jobs.JobService, grpc *grpcserver.NodeAgentServer, nodes *node.NodeService, files *filetransfer.Service, market apps.MarketplaceRepository) *apps.MigrationRunner {
+		return apps.NewMigrationRunner(repo, jobService, grpc, nodes, files, market)
+	},
 )
 
 var HandlerModule = fx.Provide(
@@ -145,6 +150,7 @@ var HandlerModule = fx.Provide(
 	handler.NewCaddyRouteHandler,
 	handler.NewCloudflareTunnelHandler,
 	handler.NewMarketplaceHandler,
+	handler.NewAppMigrationHandler,
 	handler.NewWebhookHandler,
 	handler.NewNodeReportHandler,
 	handler.NewTelegramBotHandler,
