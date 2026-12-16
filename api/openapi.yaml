@@ -10002,6 +10002,12 @@ components:
           default: clone
           description: "`clone` starts the app again on the source once its data is packed; `move` leaves it
             stopped there."
+        replace_target_data:
+          type: boolean
+          default: false
+          description: Delete the volumes a previous install of the app left on the target node (the app itself
+            no longer installed there) so the imported data takes their place. Without it the import fails
+            when such data exists.
     AppMigration:
       type: object
       required: [id, user_id, app_name, source_node_id, target_node_id, mode, status, warnings, created_at, updated_at]
@@ -10024,6 +10030,9 @@ components:
         mode:
           type: string
           enum: [clone, move]
+        replace_target_data:
+          type: boolean
+          description: Whether data a previous install left on the target is replaced.
         status:
           type: string
           enum: [exporting, transferring, importing, completed, failed]

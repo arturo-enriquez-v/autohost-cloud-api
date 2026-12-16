@@ -24,7 +24,7 @@ func NewAppMigrationRepository(db *sqlx.DB) *AppMigrationRepository {
 	return &AppMigrationRepository{db: db}
 }
 
-const appMigrationColumns = `id, user_id, app_name, source_node_id, target_node_id, mode, status,
+const appMigrationColumns = `id, user_id, app_name, source_node_id, target_node_id, mode, status, replace_target_data,
 	export_job_id, import_job_id, archive_rel_path, archive_sha256, archive_size_bytes, warnings, error,
 	created_at, updated_at, finished_at`
 
@@ -50,10 +50,10 @@ func activeMigrationStatusArray() pq.StringArray {
 func (r *AppMigrationRepository) Create(m *apps.AppMigration) (*apps.AppMigration, error) {
 	var row appMigrationRow
 	err := r.db.GetContext(context.Background(), &row, `
-		INSERT INTO app_migrations (user_id, app_name, source_node_id, target_node_id, mode, status)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO app_migrations (user_id, app_name, source_node_id, target_node_id, mode, status, replace_target_data)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING `+appMigrationColumns,
-		m.UserID, m.AppName, m.SourceNodeID, m.TargetNodeID, m.Mode, m.Status)
+		m.UserID, m.AppName, m.SourceNodeID, m.TargetNodeID, m.Mode, m.Status, m.ReplaceTargetData)
 	var pqErr *pq.Error
 	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
 		return nil, apps.ErrMigrationInProgress

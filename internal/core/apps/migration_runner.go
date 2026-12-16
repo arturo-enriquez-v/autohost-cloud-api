@@ -118,8 +118,9 @@ func (r *MigrationRunner) ListByNode(nodeID string) ([]*AppMigration, error) {
 }
 
 // Start begins moving or cloning appName from sourceNodeID to targetNodeID on behalf of userID, who must
-// already be authorized on both nodes. It returns the migration, exporting.
-func (r *MigrationRunner) Start(userID, sourceNodeID, targetNodeID, appName string, mode MigrationMode) (*AppMigration, error) {
+// already be authorized on both nodes. With replaceTargetData, data a previous install of the app left on the
+// target is deleted to make way for the imported one. It returns the migration, exporting.
+func (r *MigrationRunner) Start(userID, sourceNodeID, targetNodeID, appName string, mode MigrationMode, replaceTargetData bool) (*AppMigration, error) {
 	if mode != MigrationModeClone && mode != MigrationModeMove {
 		return nil, ErrInvalidMigrationMode
 	}
@@ -156,6 +157,8 @@ func (r *MigrationRunner) Start(userID, sourceNodeID, targetNodeID, appName stri
 		TargetNodeID: targetNodeID,
 		Mode:         mode,
 		Status:       MigrationExporting,
+
+		ReplaceTargetData: replaceTargetData,
 	})
 	if err != nil {
 		return nil, err
@@ -267,6 +270,9 @@ func (r *MigrationRunner) transfer(m *AppMigration) {
 		sha = *m.ArchiveSHA256
 	}
 	params := map[string]any{"app_name": m.AppName, "migration_id": m.ID, "sha256": sha}
+	if m.ReplaceTargetData {
+		params["replace_leftover_data"] = true
+	}
 	_, err = r.dispatchJob(m.TargetNodeID, cmdAppImport, params, func(jobID string) error {
 		ok, err := r.repo.Transition(m.ID, []MigrationStatus{MigrationTransferring}, MigrationUpdate{Status: MigrationImporting, ImportJobID: &jobID})
 		if err == nil && !ok {

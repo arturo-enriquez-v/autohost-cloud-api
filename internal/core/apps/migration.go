@@ -58,8 +58,10 @@ type AppMigration struct {
 	TargetNodeID string          `db:"target_node_id" json:"target_node_id"`
 	Mode         MigrationMode   `db:"mode"           json:"mode"`
 	Status       MigrationStatus `db:"status"         json:"status"`
-	ExportJobID  *string         `db:"export_job_id"  json:"export_job_id,omitempty"`
-	ImportJobID  *string         `db:"import_job_id"  json:"import_job_id,omitempty"`
+	// ReplaceTargetData lets app.import delete the volumes a previous install of the app left on the target.
+	ReplaceTargetData bool    `db:"replace_target_data" json:"replace_target_data"`
+	ExportJobID       *string `db:"export_job_id"  json:"export_job_id,omitempty"`
+	ImportJobID       *string `db:"import_job_id"  json:"import_job_id,omitempty"`
 	// ArchiveRelPath and ArchiveSHA256 locate and check the archive in both nodes' shared folders.
 	ArchiveRelPath *string  `db:"archive_rel_path"   json:"-"`
 	ArchiveSHA256  *string  `db:"archive_sha256"     json:"-"`

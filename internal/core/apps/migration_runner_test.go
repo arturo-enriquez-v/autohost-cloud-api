@@ -269,7 +269,7 @@ func exportOK(m *AppMigration, warnings ...string) string {
 // startAndExport starts a migration and reports a successful export.
 func (e *migrationEnv) startAndExport(t *testing.T, mode MigrationMode) *AppMigration {
 	t.Helper()
-	m, err := e.runner.Start("alice", "src", "dst", "joplin", mode)
+	m, err := e.runner.Start("alice", "src", "dst", "joplin", mode, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestMigrationStart_Validation(t *testing.T) {
 		}, ErrMigrationAppOnTarget},
 		{"target offline", "src", "dst", "joplin", MigrationModeClone, func(e *migrationEnv) { e.offline["dst"] = true }, ErrMigrationNodeOffline},
 		{"already migrating", "src", "dst", "joplin", MigrationModeClone, func(e *migrationEnv) {
-			_, _ = e.runner.Start("alice", "src", "other", "joplin", MigrationModeClone)
+			_, _ = e.runner.Start("alice", "src", "other", "joplin", MigrationModeClone, false)
 		}, ErrMigrationInProgress},
 	}
 	for _, tc := range cases {
@@ -310,7 +310,7 @@ func TestMigrationStart_Validation(t *testing.T) {
 				tc.setup(e)
 			}
 			sentBefore := e.countSent(cmdAppExport)
-			if _, err := e.runner.Start("alice", tc.source, tc.target, tc.app, tc.mode); !errors.Is(err, tc.want) {
+			if _, err := e.runner.Start("alice", tc.source, tc.target, tc.app, tc.mode, false); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
 			if e.countSent(cmdAppExport) != sentBefore {
@@ -322,7 +322,7 @@ func TestMigrationStart_Validation(t *testing.T) {
 	// A failed installation on the target does not block the migration.
 	e := newMigrationEnv()
 	e.market.apps = append(e.market.apps, &MarketplaceApp{ID: "x", NodeID: "dst", AppName: "joplin", Status: StatusFailed})
-	if _, err := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeClone); err != nil {
+	if _, err := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeClone, false); err != nil {
 		t.Fatalf("a failed installation on the target should not block: %v", err)
 	}
 }
@@ -330,7 +330,7 @@ func TestMigrationStart_Validation(t *testing.T) {
 func TestMigrationStart_DispatchesExport(t *testing.T) {
 	for _, mode := range []MigrationMode{MigrationModeClone, MigrationModeMove} {
 		e := newMigrationEnv()
-		m, err := e.runner.Start("alice", "src", "dst", "joplin", mode)
+		m, err := e.runner.Start("alice", "src", "dst", "joplin", mode, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -361,6 +361,9 @@ func TestMigration_HappyPath(t *testing.T) {
 	imp := e.lastSent(t, cmdAppImport)
 	if imp.node != "dst" || imp.params["sha256"] != strings.Repeat("ab", 32) || imp.params["migration_id"] != m.ID {
 		t.Fatalf("unexpected import job %+v", imp)
+	}
+	if _, ok := imp.params["replace_leftover_data"]; ok {
+		t.Fatal("the target's data must only be replaced when asked")
 	}
 	if !e.jobRecordedBeforeSend {
 		t.Fatal("import job sent before the migration knew its ID")
@@ -407,12 +410,12 @@ func TestMigration_Failures(t *testing.T) {
 		wantError string
 	}{
 		{"export fails (move)", MigrationModeMove, func(t *testing.T, e *migrationEnv) *AppMigration {
-			m, _ := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeMove)
+			m, _ := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeMove, false)
 			e.runner.HandleJobResult(e.job(t, m.ExportJobID), false, "")
 			return m
 		}, false, errMigrationExport}, // app.export starts it again itself
 		{"export result for another archive (move)", MigrationModeMove, func(t *testing.T, e *migrationEnv) *AppMigration {
-			m, _ := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeMove)
+			m, _ := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeMove, false)
 			out := strings.Replace(exportOK(m), m.ID, "../../etc/passwd", 1)
 			e.runner.HandleJobResult(e.job(t, m.ExportJobID), true, out)
 			return m
@@ -453,7 +456,7 @@ func TestMigration_Failures(t *testing.T) {
 
 func TestMigration_IgnoresDuplicateAndForeignResults(t *testing.T) {
 	e := newMigrationEnv()
-	m, _ := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeClone)
+	m, _ := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeClone, false)
 	export := e.job(t, m.ExportJobID)
 
 	// A result for the export job reported by another node is not the export's.
@@ -479,11 +482,11 @@ func TestMigration_IgnoresDuplicateAndForeignResults(t *testing.T) {
 
 func TestMigration_FailStale(t *testing.T) {
 	e := newMigrationEnv()
-	transferring, _ := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeMove)
+	transferring, _ := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeMove, false)
 	_, _ = e.repo.Transition(transferring.ID, []MigrationStatus{MigrationExporting}, MigrationUpdate{Status: MigrationTransferring})
 
 	e.market.apps = append(e.market.apps, &MarketplaceApp{ID: "a2", NodeID: "src", AppName: "wiki", Status: StatusRunning})
-	importing, _ := e.runner.Start("alice", "src", "dst", "wiki", MigrationModeMove)
+	importing, _ := e.runner.Start("alice", "src", "dst", "wiki", MigrationModeMove, false)
 	_, _ = e.repo.Transition(importing.ID, []MigrationStatus{MigrationExporting}, MigrationUpdate{Status: MigrationImporting})
 
 	n, err := e.runner.FailStale()
@@ -513,5 +516,20 @@ func TestSanitizeWarnings(t *testing.T) {
 	}
 	if r := []rune(got[2]); len(r) != maxMigrationWarningRunes+1 {
 		t.Fatalf("long warning not truncated: %d runes", len(r))
+	}
+}
+
+func TestMigration_ReplaceTargetDataReachesImport(t *testing.T) {
+	e := newMigrationEnv()
+	m, err := e.runner.Start("alice", "src", "dst", "joplin", MigrationModeClone, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.ReplaceTargetData {
+		t.Fatal("the migration does not record the choice")
+	}
+	e.runner.HandleJobResult(e.job(t, m.ExportJobID), true, exportOK(m))
+	if imp := e.lastSent(t, cmdAppImport); imp.params["replace_leftover_data"] != true {
+		t.Fatalf("import job params %+v", imp.params)
 	}
 }

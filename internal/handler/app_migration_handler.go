@@ -24,7 +24,7 @@ var migrationAppNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 // appMigrator is the part of apps.MigrationRunner the handler uses.
 type appMigrator interface {
-	Start(userID, sourceNodeID, targetNodeID, appName string, mode apps.MigrationMode) (*apps.AppMigration, error)
+	Start(userID, sourceNodeID, targetNodeID, appName string, mode apps.MigrationMode, replaceTargetData bool) (*apps.AppMigration, error)
 	Get(id string) (*apps.AppMigration, error)
 	ListByNode(nodeID string) ([]*apps.AppMigration, error)
 }
@@ -73,6 +73,8 @@ type startMigrationRequest struct {
 	AppName      string `json:"app_name"`
 	TargetNodeID string `json:"target_node_id"`
 	Mode         string `json:"mode"`
+	// ReplaceTargetData deletes data a previous install of the app left on the target node.
+	ReplaceTargetData bool `json:"replace_target_data"`
 }
 
 // start begins moving or cloning an app of the node to another node.
@@ -121,7 +123,7 @@ func (h *AppMigrationHandler) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m, err := h.migrations.Start(claims.UserID, sourceID, req.TargetNodeID, req.AppName, mode)
+	m, err := h.migrations.Start(claims.UserID, sourceID, req.TargetNodeID, req.AppName, mode, req.ReplaceTargetData)
 	switch {
 	case errors.Is(err, apps.ErrMigrationAppNotFound):
 		response.RespondError(w, http.StatusNotFound, apps.ErrMigrationAppNotFound.Error())

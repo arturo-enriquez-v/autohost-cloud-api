@@ -68,7 +68,7 @@ type fakeMigrator struct {
 	migrations map[string]*apps.AppMigration
 }
 
-func (f *fakeMigrator) Start(userID, source, target, appName string, mode apps.MigrationMode) (*apps.AppMigration, error) {
+func (f *fakeMigrator) Start(userID, source, target, appName string, mode apps.MigrationMode, _ bool) (*apps.AppMigration, error) {
 	if f.startErr != nil {
 		return nil, f.startErr
 	}
