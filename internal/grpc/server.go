@@ -73,6 +73,17 @@ type NodeAgentServer struct {
 
 	// hypervisorInfo caches the latest HypervisorInfo per node (nodeID -> *HypervisorInfo).
 	hypervisorInfo sync.Map
+
+	// jobResultHooks run after a job result is stored (OnJobResult). Registered at startup only.
+	jobResultHooks []JobResultHook
+}
+
+// JobResultHook is told about every job result a node reports, after it is stored.
+type JobResultHook func(job *jobs.Job, succeeded bool, output string)
+
+// OnJobResult registers a hook for job results. Call it at startup, before the server receives results.
+func (s *NodeAgentServer) OnJobResult(hook JobResultHook) {
+	s.jobResultHooks = append(s.jobResultHooks, hook)
 }
 
 // NewNodeAgentServer creates a ready-to-register gRPC server.

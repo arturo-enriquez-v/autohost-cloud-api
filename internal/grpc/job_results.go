@@ -19,7 +19,7 @@ import (
 )
 
 // handleJobResult records a job result reported by a node and syncs the records that depend on it
-// (backups, marketplace apps, VMs).
+// (backups, marketplace apps, VMs) or tells the hooks (app migrations).
 func (s *NodeAgentServer) handleJobResult(nodeID string, r *pb.JobResultPayload) {
 	// A node may only report results for jobs dispatched to itself.
 	job, err := s.jobSvc.GetByID(r.GetJobId())
@@ -53,6 +53,9 @@ func (s *NodeAgentServer) handleJobResult(nodeID string, r *pb.JobResultPayload)
 	s.syncBackupRecord(nodeID, r, succeeded)
 	s.syncMarketplaceApp(r.GetJobId(), succeeded)
 	s.syncVM(nodeID, job, r.GetError(), succeeded)
+	for _, hook := range s.jobResultHooks {
+		hook(job, succeeded, r.GetOutput())
+	}
 }
 
 // syncBackupRecord updates the backup record of a backup or restore job, if the job is one.
