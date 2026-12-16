@@ -124,8 +124,16 @@ var ServiceModule = fx.Provide(
 		},
 	),
 	// App migrations dispatch through the gRPC server and copy archives with the file transfer service.
-	func(repo apps.AppMigrationRepository, jobService *jobs.JobService, grpc *grpcserver.NodeAgentServer, nodes *node.NodeService, files *filetransfer.Service, market apps.MarketplaceRepository) *apps.MigrationRunner {
-		return apps.NewMigrationRunner(repo, jobService, grpc, nodes, files, market)
+	// Each change is announced on the event stream for the source and the target node.
+	func(repo apps.AppMigrationRepository, jobService *jobs.JobService, grpc *grpcserver.NodeAgentServer, nodes *node.NodeService, files *filetransfer.Service, market apps.MarketplaceRepository, bus *events.Bus) *apps.MigrationRunner {
+		runner := apps.NewMigrationRunner(repo, jobService, grpc, nodes, files, market)
+		runner.SetPublisher(func(m *apps.AppMigration) {
+			data := map[string]any{"migration_id": m.ID, "app_name": m.AppName, "status": string(m.Status)}
+			for _, nodeID := range []string{m.SourceNodeID, m.TargetNodeID} {
+				bus.Publish(events.Event{Type: events.TypeAppMigrationUpdated, NodeID: nodeID, Data: data})
+			}
+		})
+		return runner
 	},
 )
 

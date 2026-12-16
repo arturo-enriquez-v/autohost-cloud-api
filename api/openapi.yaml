@@ -3968,8 +3968,8 @@ paths:
         Requires `containers:deploy` on this node (the source) and on the target node. The app must be
         installed and `running` in the source's marketplace apps, the target must not have an app with the
         same name, and both nodes must be online. The migration starts `exporting` and goes through
-        `transferring` and `importing` to `completed` or `failed`; follow it with `getAppMigration`. On
-        success the app is listed among the target's marketplace apps.
+        `transferring` and `importing` to `completed` or `failed`; follow it with `getAppMigration` or the
+        `app_migration.updated` event. On success the app is listed among the target's marketplace apps.
         When a move fails after the export, the app is started again on the source.
       requestBody:
         required: true
@@ -6397,6 +6397,8 @@ paths:
           `monitors:read` on the node.
         - `alert.created`: an alert event was recorded for the node (`data.alert_type`); reload the alerts or
           the notification summary. Only with `alerts:read` on the node.
+        - `app_migration.updated`: an app migration from or to the node changed step (`data.migration_id`,
+          `data.app_name`, `data.status`). Only with `containers:read` on the node.
 
         Each message's `data` is the event as JSON (`type`, `node_id`, `data`). Delivery is best effort: on
         reconnect, reload the state instead of replaying missed events. Nodes enrolled or shared after the

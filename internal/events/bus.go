@@ -28,6 +28,9 @@ const (
 	// TypeAlertCreated: an alert event was recorded for the node (data: alert_type). Sent to users with
 	// alerts:read.
 	TypeAlertCreated = "alert.created"
+	// TypeAppMigrationUpdated: an app migration from or to the node changed step (data: migration_id,
+	// app_name, status). Sent to users with containers:read.
+	TypeAppMigrationUpdated = "app_migration.updated"
 )
 
 // Event is a change on a node.
