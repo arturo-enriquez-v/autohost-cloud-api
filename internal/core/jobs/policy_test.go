@@ -25,6 +25,8 @@ func TestResolveUserJobPermission_Allowed(t *testing.T) {
 		{"docker.install", "", identity.PermNodeUpdate},
 		{"app.start", `{"app_name":"nextcloud"}`, identity.PermContainersAction},
 		{"app.remove", `{"app_name":"nextcloud"}`, identity.PermContainersDeploy},
+		{"app.remove", `{"app_name":"nextcloud","delete_volumes":true}`, identity.PermContainersDeploy},
+		{"app.remove", `{"app_name":"nextcloud","delete_volumes":false}`, identity.PermContainersDeploy},
 		{"backup-db", "", identity.PermJobsRun},
 		{"cleanup_logs", "{}", identity.PermJobsRun},
 	}
@@ -64,6 +66,10 @@ func TestResolveUserJobPermission_Rejected(t *testing.T) {
 		{"app.start", ""},
 		{"app.start", `{"app_name":"../x"}`},
 		{"app.start", `{"app_name":"ok","extra":1}`},
+		{"app.start", `{"app_name":"ok","delete_volumes":true}`},
+		{"app.remove", `{"app_name":"ok","delete_volumes":"yes"}`},
+		{"app.remove", `{"delete_volumes":true}`},
+		{"app.remove", `{"app_name":"ok","delete_volumes":true,"extra":1}`},
 		{"app.unknown", `{"app_name":"ok"}`},
 		// App migrations only run through POST /v1/nodes/{nodeId}/migrations: app.import installs an archive.
 		{"app.export", `{"app_name":"ok"}`},

@@ -1877,7 +1877,7 @@ paths:
         | `container.list`, `container.stats.<name>`, `container.logs.<name>` | `containers:read` |
         | `container.{start,stop,restart,remove}.<name>` | `containers:action` |
         | `app.{start,stop,restart}` (params `{"app_name": "..."}`) | `containers:action` |
-        | `app.remove` (params `{"app_name": "..."}`) | `containers:deploy` |
+        | `app.remove` (params `{"app_name": "...", "delete_volumes": true}`; `delete_volumes` is optional and also deletes the volumes Docker Compose created for the app) | `containers:deploy` |
         | `vm.list` | `vms:read` |
         | `vm.{start,stop,reboot}.<name>` | `vms:action` |
         | `vm.destroy.<name>` | `vms:manage` |

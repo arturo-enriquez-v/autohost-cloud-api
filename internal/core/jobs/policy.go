@@ -65,7 +65,7 @@ func ResolveUserJobPermission(commandName, params string) (string, error) {
 			}
 			return identity.PermContainersAction, nil
 		case "app.remove":
-			if err := validateAppNameParams(params); err != nil {
+			if err := validateAppRemoveParams(params); err != nil {
 				return "", err
 			}
 			return identity.PermContainersDeploy, nil
@@ -116,6 +116,29 @@ func ResolveUserJobPermission(commandName, params string) (string, error) {
 		return identity.PermJobsRun, nil
 	}
 	return "", ErrJobNotDispatchable
+}
+
+// validateAppRemoveParams accepts app.remove's params: the app name and, optionally, delete_volumes
+// (a boolean) to also delete the app's volumes.
+func validateAppRemoveParams(params string) error {
+	var p map[string]any
+	if params != "" {
+		if err := json.Unmarshal([]byte(params), &p); err != nil {
+			return errors.New("params must be a JSON object")
+		}
+	}
+	if raw, ok := p["delete_volumes"]; ok {
+		if _, isBool := raw.(bool); !isBool {
+			return errors.New("delete_volumes must be a boolean")
+		}
+		delete(p, "delete_volumes")
+		rest, err := json.Marshal(p)
+		if err != nil {
+			return errors.New("params must be a JSON object")
+		}
+		params = string(rest)
+	}
+	return validateAppNameParams(params)
 }
 
 func validateAppNameParams(params string) error {
