@@ -30,6 +30,8 @@ func (m *mockMarketplaceRepo) FindByNodeID(nodeID string) ([]*apps.MarketplaceAp
 	return nil, nil
 }
 
+func (m *mockMarketplaceRepo) DeleteByNodeAndName(string, string) error { return nil }
+
 func (m *mockMarketplaceRepo) FindByJobID(jobID string) (*apps.MarketplaceApp, error) {
 	return nil, nil
 }

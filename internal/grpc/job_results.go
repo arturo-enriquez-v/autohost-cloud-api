@@ -52,6 +52,7 @@ func (s *NodeAgentServer) handleJobResult(nodeID string, r *pb.JobResultPayload)
 	succeeded := jobStatus == jobs.StatusCompleted
 	s.syncBackupRecord(nodeID, r, succeeded)
 	s.syncMarketplaceApp(r.GetJobId(), succeeded)
+	s.syncRemovedApp(job, succeeded)
 	s.syncVM(nodeID, job, r.GetError(), succeeded)
 	for _, hook := range s.jobResultHooks {
 		hook(job, succeeded, r.GetOutput())
@@ -90,6 +91,23 @@ func (s *NodeAgentServer) syncBackupRecord(nodeID string, r *pb.JobResultPayload
 		log.Printf("[gRPC] update backup record for job %s: %v", r.GetJobId(), err)
 	} else {
 		log.Printf("[gRPC] backup record updated for job %s -> %s", r.GetJobId(), status)
+	}
+}
+
+// syncRemovedApp forgets the marketplace app that a successful app.remove job removed from its node, so it no
+// longer shows as installed there.
+func (s *NodeAgentServer) syncRemovedApp(job *jobs.Job, succeeded bool) {
+	if !succeeded || job.CommandName != "app.remove" || s.marketplaceRepo == nil {
+		return
+	}
+	var p struct {
+		AppName string `json:"app_name"`
+	}
+	if err := json.Unmarshal([]byte(job.Params), &p); err != nil || p.AppName == "" {
+		return
+	}
+	if err := s.marketplaceRepo.DeleteByNodeAndName(job.NodeID, p.AppName); err != nil {
+		log.Printf("[gRPC] forget removed app %s on node %s: %v", p.AppName, job.NodeID, err)
 	}
 }
 

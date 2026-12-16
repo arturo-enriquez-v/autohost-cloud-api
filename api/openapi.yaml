@@ -1887,7 +1887,7 @@ paths:
 
         Other commands (backups, VM creation, marketplace installs...) have dedicated endpoints and are
         rejected here. Only `app.*` commands accept `params`. Container actions on a locked container are
-        rejected with `403`.
+        rejected with `403`. When an `app.remove` job succeeds, the app leaves the node's marketplace apps.
       requestBody:
         required: true
         content:

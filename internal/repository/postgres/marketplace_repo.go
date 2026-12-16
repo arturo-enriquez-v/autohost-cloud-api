@@ -94,6 +94,12 @@ func (r *MarketplaceRepository) UpdateJobID(id, jobID string) error {
 	return err
 }
 
+func (r *MarketplaceRepository) DeleteByNodeAndName(nodeID, appName string) error {
+	_, err := r.db.ExecContext(context.Background(),
+		`DELETE FROM marketplace_apps WHERE node_id = $1 AND app_name = $2`, nodeID, appName)
+	return err
+}
+
 func modelToMarketplaceApp(m marketplaceAppModel) *apps.MarketplaceApp {
 	app := &apps.MarketplaceApp{
 		ID:        m.ID,

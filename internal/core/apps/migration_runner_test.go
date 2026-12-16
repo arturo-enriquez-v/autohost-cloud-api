@@ -196,6 +196,8 @@ func (r *memMarketplaceRepo) UpdateStatus(id string, s AppStatus) error {
 
 func (r *memMarketplaceRepo) UpdateJobID(string, string) error { return nil }
 
+func (r *memMarketplaceRepo) DeleteByNodeAndName(string, string) error { return nil }
+
 func (r *memMarketplaceRepo) status(nodeID, name string) AppStatus {
 	for _, a := range r.apps {
 		if a.NodeID == nodeID && a.AppName == name {

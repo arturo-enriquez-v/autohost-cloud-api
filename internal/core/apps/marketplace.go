@@ -90,6 +90,8 @@ type MarketplaceRepository interface {
 	FindByJobID(jobID string) (*MarketplaceApp, error)
 	UpdateStatus(id string, status AppStatus) error
 	UpdateJobID(id, jobID string) error
+	// DeleteByNodeAndName forgets an app removed from a node. Removing one that is not listed is not an error.
+	DeleteByNodeAndName(nodeID, appName string) error
 }
 
 // Catalog holds the static definition of all installable apps.

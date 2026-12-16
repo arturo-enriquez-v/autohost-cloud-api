@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/apps"
 	"github.com/arturo/autohost-cloud-api/internal/core/infra"
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
 	"github.com/arturo/autohost-cloud-api/internal/events"
@@ -221,5 +222,40 @@ func TestHandleJobResult_PublishesEvent(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no event published")
+	}
+}
+
+// fakeMarketplaceRepo records the apps forgotten after app.remove.
+type fakeMarketplaceRepo struct {
+	apps.MarketplaceRepository
+	deleted []string
+}
+
+func (r *fakeMarketplaceRepo) FindByJobID(string) (*apps.MarketplaceApp, error) {
+	return nil, apps.ErrAppNotFound
+}
+func (r *fakeMarketplaceRepo) DeleteByNodeAndName(nodeID, appName string) error {
+	r.deleted = append(r.deleted, nodeID+"/"+appName)
+	return nil
+}
+
+// A removed app no longer shows as installed on its node; a failed removal keeps it.
+func TestHandleJobResult_ForgetsRemovedApps(t *testing.T) {
+	s, _, _ := newJobResultServer(
+		&jobs.Job{ID: "rm-ok", NodeID: "node-a", CommandName: "app.remove", Params: `{"app_name":"joplin"}`},
+		&jobs.Job{ID: "rm-failed", NodeID: "node-a", CommandName: "app.remove", Params: `{"app_name":"wiki"}`},
+		&jobs.Job{ID: "stop", NodeID: "node-a", CommandName: "app.stop", Params: `{"app_name":"joplin"}`},
+		&jobs.Job{ID: "rm-noname", NodeID: "node-a", CommandName: "app.remove", Params: `{}`},
+	)
+	mr := &fakeMarketplaceRepo{}
+	s.marketplaceRepo = mr
+
+	s.handleJobResult("node-a", result("rm-ok", pb.JobStatus_JOB_STATUS_COMPLETED, ""))
+	s.handleJobResult("node-a", result("rm-failed", pb.JobStatus_JOB_STATUS_FAILED, "compose down failed"))
+	s.handleJobResult("node-a", result("stop", pb.JobStatus_JOB_STATUS_COMPLETED, ""))
+	s.handleJobResult("node-a", result("rm-noname", pb.JobStatus_JOB_STATUS_COMPLETED, ""))
+
+	if !reflect.DeepEqual(mr.deleted, []string{"node-a/joplin"}) {
+		t.Fatalf("forgotten apps = %v, want only node-a/joplin", mr.deleted)
 	}
 }
