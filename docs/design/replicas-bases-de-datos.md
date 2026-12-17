@@ -26,10 +26,10 @@ Se hace por etapas. Este documento diseña en detalle la **etapa 1** y deja el r
 
 ## 2. Conceptos
 
-- **Grupo de replicación** (`db_replication_groups`): una base de datos y sus copias. Tiene un motor
-  (`postgres`), un modo (`async` o `sync`) y miembros.
-- **Miembro** (`db_replication_members`): un contenedor en un nodo con un papel, `primary` o `replica`.
-  En la etapa 1 un grupo tiene un principal y una réplica; el modelo admite más réplicas para después.
+- **Grupo de replicación** (`db_replication_groups`): un contenedor principal y su réplica en otro nodo,
+  con un motor (`postgres`) y un modo (`async` o `sync`). En la etapa 1 el principal y la réplica son
+  columnas del grupo; varias réplicas pedirían separarlos en una tabla de miembros.
+- `db_replication_jobs` dice a qué grupo y paso pertenece cada job, para avanzar con sus resultados.
 - El grupo es del usuario que lo crea, como los demás recursos de usuario (filtrado por `user_id`).
 
 Se llama "grupo de replicación" y no "cluster" para no confundirlo con los clusters de Docker Swarm que ya
@@ -177,13 +177,18 @@ síncrono, avisando al usuario. Sin eso, una réplica caída tumbaría la base d
 
 ## 7. Seguridad y permisos
 
-- Crear, promover y eliminar exige `containers:deploy` en los **dos** nodos, comprobado en el handler como en
-  las migraciones. Leer el estado exige `containers:read` en el nodo principal.
+- Crear exige `terminal:exec` en los **dos** nodos: copia la base de datos entera a otro nodo y cambia quién
+  puede conectarse al principal, lo que equivale a leerla desde una shell. Promover, pasar a asíncrono y
+  eliminar exigen `containers:deploy` en los dos; leer, `containers:read` en los dos. Además el grupo es de
+  quien lo creó: el de otro usuario es 404.
 - El rol de replicación no puede leer tablas ni conectarse a bases de datos: solo replicar.
 - La replicación solo va por la VPN: el relay publica únicamente en la IP de VPN y `pg_hba.conf` solo admite
   el origen concreto.
 - La contraseña de replicación se guarda cifrada (`secretbox`, `SECRETS_ENCRYPTION_KEY`) y no se devuelve
-  nunca en la API. En la réplica queda en su `postgresql.auto.conf`, dentro de su volumen.
+  nunca en la API. En la réplica queda en su `postgresql.auto.conf`, dentro de su volumen. El principal solo
+  recibe el verificador SCRAM. Los parámetros de los jobs se pueden leer con `jobs:read`, así que el job
+  `db.replica.create` se guarda con la contraseña tachada y solo la lleva el envío al agente; si se reenvía
+  desde la base de datos, falla la autenticación sin exponer nada.
 - Los jobs de base de datos solo los lanza la API (como `app.export`): no son despachables por usuarios en
   `POST /jobs`.
 
@@ -194,22 +199,26 @@ uno):
 
 | Método y ruta | Qué |
 |---|---|
-| `POST /v1/db-replication/inspect` | Inspecciona un contenedor y un nodo réplica y devuelve los requisitos cumplidos o no |
 | `POST /v1/db-replication/groups` | Crea el grupo y lanza el montaje: `{node_id, container, replica_node_id, mode, publish_replica, wal_keep_limit}` |
 | `GET /v1/db-replication/groups` | Grupos del usuario con su último estado |
-| `GET /v1/db-replication/groups/{id}` | Detalle, miembros y estado |
+| `GET /v1/db-replication/groups/{id}` | Detalle y estado |
 | `POST /v1/db-replication/groups/{id}/promote` | Promueve la réplica |
 | `POST /v1/db-replication/groups/{id}/async` | Pasa a modo asíncrono |
 | `DELETE /v1/db-replication/groups/{id}` | Elimina la réplica (`?delete_volume=true`) |
 
-El montaje es una secuencia de jobs como la de las migraciones: un *runner* que avanza con los resultados de
-los jobs (`OnJobResult`), estado en la tabla y eventos para el panel.
+El montaje es una secuencia de jobs como la de las migraciones, que avanza con sus resultados (`OnJobResult`):
+`checking` (`db.inspect` en el principal y `db.replica.check` en la réplica, a la vez), `preparing`
+(`db.replication.prepare`) y `copying` (`db.replica.create`). La API no espera jobs de forma síncrona, así que
+no hay un endpoint de inspección previo: los requisitos se comprueban en el primer paso y, si falta alguno, el
+grupo queda `failed` con la lista. Cada cambio se anuncia con el evento `db_replication.updated` a los dos
+nodos. El scheduler pide el estado de cada grupo cada dos minutos y da por fallidos los grupos sin noticias
+(7 h montando, 1 h eliminando).
 
 ## 9. Panel
 
 - En la página del nodo, en Containers, una acción "Replicate database" en los contenedores de Postgres.
 - Diálogo: nodo réplica (solo nodos con la misma arquitectura), modo con su explicación, publicar lecturas,
-  límite de WAL. Al elegir, se muestran los requisitos con ✓/✗ antes de poder crear.
+  límite de WAL. Los requisitos que no se cumplan aparecen como error del paso de comprobación.
 - Progreso por pasos (inspección, preparar principal, copia inicial, arranque) como en la migración.
 - Una sección "Database replication" con los grupos: miembros, estado, retraso, WAL retenido y acciones
   (promover, pasar a asíncrono, eliminar).
