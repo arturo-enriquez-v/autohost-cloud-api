@@ -220,6 +220,15 @@ tags:
       The app is stopped on the source while its data is packed: a clone starts it again right after, a
       move leaves it stopped so it can be removed once the copy works. Caddy routes, tunnels, monitors and
       backups of the app are not moved.
+  - name: Database replication
+    description: |
+      Streaming replicas of PostgreSQL containers (13 or newer) on another node, over the VPN. A group is a
+      primary container and its replica. Creating one checks both nodes (`checking`), creates a replication
+      role, slot and access rule on the primary (`preparing`), and copies the database to a new container on
+      the replica node (`copying`); then the API asks both nodes for the replication status every two minutes
+      and the group is `streaming`, `lagging` or `broken`. A replica can be promoted to a read-write database
+      of its own; failover and failback are not automatic yet. Changes are announced with the
+      `db_replication.updated` event to both nodes.
   - name: Usage
     description: Resource usage counters of the current user.
   - name: Alerts
@@ -4045,6 +4054,230 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/AppMigrationNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/db-replication/groups:
+    get:
+      operationId: listDBReplicationGroups
+      tags: [Database replication]
+      summary: List database replication groups
+      description: The caller's groups whose two nodes the caller has `containers:read` on, newest first.
+      responses:
+        "200":
+          description: The groups.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DBReplicationGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createDBReplicationGroup
+      tags: [Database replication]
+      summary: Create a replica of a PostgreSQL container
+      description: |
+        Requires `terminal:exec` on both nodes: the whole database is copied to the replica node and the
+        primary accepts replication connections from it. Both nodes must be online and have a VPN address,
+        and the server needs `SECRETS_ENCRYPTION_KEY` to keep the replication password. The group starts
+        `provisioning`; the requirements the nodes do not meet (PostgreSQL version, `wal_level`, free
+        slots, disk space, architecture...) fail it with a message that lists them. In `sync` mode the
+        primary waits for the replica on every commit; if the replica stops answering, the API switches
+        the group to `async` so the primary keeps accepting writes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDBReplicationGroupRequest"
+      responses:
+        "202":
+          description: Set-up started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBReplicationGroup"
+        "400":
+          description: Malformed body, invalid node, container, mode or WAL limit, or the replica node is the
+            primary's.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "the replica must be on another node"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller lacks `terminal:exec` on one of the nodes, or it does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "forbidden"
+        "409":
+          description: The container already has a replica, or a node is offline or has no VPN address.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "this container already has a replica"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: The server has no `SECRETS_ENCRYPTION_KEY` to keep the replication password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "the server cannot store the replication password: set SECRETS_ENCRYPTION_KEY"
+
+  /v1/db-replication/groups/{groupId}:
+    parameters:
+      - $ref: "#/components/parameters/DBReplicationGroupIDPath"
+    get:
+      operationId: getDBReplicationGroup
+      tags: [Database replication]
+      summary: Get a database replication group
+      description: Requires `containers:read` on both nodes of the group.
+      responses:
+        "200":
+          description: The group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBReplicationGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/DBReplicationGroupNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteDBReplicationGroup
+      tags: [Database replication]
+      summary: Remove a replica
+      description: |
+        Requires `containers:deploy` on both nodes. Removes the replica container and the primary's
+        replication role, slot and access rule; the group is `removing` until both nodes report, then it
+        is gone. If a node fails, the group is `failed` and can be deleted again. The primary is not
+        stopped or changed otherwise. A `promoted` group is only forgotten: its replica is a database of its
+        own now and stays as it is.
+      parameters:
+        - name: delete_volume
+          in: query
+          required: false
+          description: Also delete the replica's data volume.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "202":
+          description: Removal started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBReplicationGroup"
+        "400":
+          description: delete_volume is not true or false.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "delete_volume must be true or false"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/DBReplicationGroupNotFound"
+        "409":
+          description: The group is being set up or removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "the group is busy: wait until the current step ends"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/db-replication/groups/{groupId}/promote:
+    parameters:
+      - $ref: "#/components/parameters/DBReplicationGroupIDPath"
+    post:
+      operationId: promoteDBReplica
+      tags: [Database replication]
+      summary: Promote a replica
+      description: |
+        Requires `containers:deploy` on both nodes. The replica stops following the primary and accepts
+        writes; the group becomes `promoted` when the replica node reports and the primary's replication
+        settings are then removed. The primary keeps running: stop writes to it, and point clients to the
+        replica, before promoting.
+      responses:
+        "202":
+          description: Promotion sent to the replica node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBReplicationGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/DBReplicationGroupNotFound"
+        "409":
+          description: The group is not set up, or the replica node is offline.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "only a replica that is set up can be promoted"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/db-replication/groups/{groupId}/async:
+    parameters:
+      - $ref: "#/components/parameters/DBReplicationGroupIDPath"
+    post:
+      operationId: makeDBReplicationAsync
+      tags: [Database replication]
+      summary: Make a replication group asynchronous
+      description: Requires `containers:deploy` on both nodes. The primary stops waiting for the replica on
+        every commit; the group's `mode` becomes `async` when the primary node reports.
+      responses:
+        "202":
+          description: Change sent to the primary node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBReplicationGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/DBReplicationGroupNotFound"
+        "409":
+          description: The group is not synchronous or not set up, or the primary node is offline.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "the group is not synchronous"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -8200,6 +8433,14 @@ components:
       schema:
         type: string
         format: uuid
+    DBReplicationGroupIDPath:
+      name: groupId
+      in: path
+      required: true
+      description: Database replication group ID.
+      schema:
+        type: string
+        format: uuid
     VMIDPath:
       name: vmId
       in: path
@@ -8460,6 +8701,14 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: "migration not found"
+    DBReplicationGroupNotFound:
+      description: The caller has no replication group with this ID.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "replication group not found"
     VMNotFound:
       description: No VM with this ID.
       content:
@@ -10065,6 +10314,129 @@ components:
           type: string
           format: date-time
         finished_at:
+          type: string
+          format: date-time
+    CreateDBReplicationGroupRequest:
+      type: object
+      required: [node_id, container, replica_node_id]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+          description: Node of the primary.
+        container:
+          type: string
+          description: Name of the primary PostgreSQL container. The replica is created as `<container>-replica`.
+          example: "postgres"
+        replica_node_id:
+          type: string
+          format: uuid
+          description: Node to create the replica on.
+        mode:
+          type: string
+          enum: [async, sync]
+          default: async
+          description: "`sync` makes the primary wait for the replica on every commit: no committed write is
+            lost if the primary fails, but writes are slower and stop while the replica is unreachable,
+            until the API switches the group to `async`."
+        publish_replica:
+          type: boolean
+          default: false
+          description: Publish the replica's port on the replica node's VPN address, for read-only clients.
+        wal_keep_limit_mb:
+          type: integer
+          minimum: 64
+          maximum: 1048576
+          default: 2048
+          description: Most WAL the primary keeps for a replica that falls behind; past it the replica is
+            `broken` and has to be created again.
+    DBReplicationGroup:
+      type: object
+      required: [id, user_id, engine, mode, status, step, primary_node_id, primary_container, replica_node_id,
+        replica_container, publish_replica, wal_keep_limit_mb, warnings, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          description: User who created the group.
+        engine:
+          type: string
+          enum: [postgres]
+        mode:
+          type: string
+          enum: [async, sync]
+        status:
+          type: string
+          enum: [provisioning, streaming, lagging, broken, promoted, failed, removing]
+          description: "`lagging` is a replica more than a minute behind; `broken` one that failed two status
+            checks in a row (disconnected, a node offline, or the primary dropped the WAL it needed)."
+        step:
+          type: string
+          enum: ["", checking, preparing, copying]
+          description: Set-up step while `provisioning`.
+        primary_node_id:
+          type: string
+          format: uuid
+        primary_container:
+          type: string
+        replica_node_id:
+          type: string
+          format: uuid
+        replica_container:
+          type: string
+        publish_replica:
+          type: boolean
+        wal_keep_limit_mb:
+          type: integer
+        image:
+          type: string
+          description: The primary's image, by digest, that the replica runs.
+        pg_version:
+          type: string
+          example: "PostgreSQL 16.4"
+        primary_host:
+          type: string
+          description: Where the replica connects to the primary (the primary node's VPN address).
+        primary_port:
+          type: string
+        relay:
+          type: string
+          description: Container on the primary node that forwards replication connections, when the primary
+            does not publish its port.
+        replica_port:
+          type: string
+          description: Port of the replica on the replica node's VPN address, when published.
+        lag_seconds:
+          type: number
+          description: How far behind the replica replays, at the last check.
+        retained_bytes:
+          type: integer
+          format: int64
+          description: WAL the primary keeps for the replica, at the last check.
+        last_checked_at:
+          type: string
+          format: date-time
+        warnings:
+          type: array
+          items:
+            type: string
+          description: What the replica does not carry or keep the same (other volumes of the primary), and
+            changes the API made on its own (a `sync` group switched to `async`).
+        error:
+          type: string
+          description: What failed, by step.
+          example: "could not copy the database to the replica node"
+        failed_job_id:
+          type: string
+          format: uuid
+          description: The job whose error has the node's reason.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
           type: string
           format: date-time
     VM:

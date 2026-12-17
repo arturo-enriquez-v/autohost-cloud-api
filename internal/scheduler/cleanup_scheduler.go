@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
+	"github.com/arturo/autohost-cloud-api/internal/core/dbreplication"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 )
 
@@ -16,12 +17,23 @@ import (
 // - log diagnostics: pending / rejected after 48 hours, approved after 30 days
 // - service health events: after apps.HealthEventRetention
 //
-// It also fails, every few minutes, the app migrations that stopped responding.
+// It also fails, every few minutes, the app migrations and database replication groups that stopped
+// responding, and asks for the status of every database replica.
 type CleanupScheduler struct {
 	diagnosticSvc *node.LogDiagnosticService
 	monitorSvc    *apps.ServiceMonitorService
 	migrations    StaleMigrationSweeper
+	replication   ReplicationPoller
 }
+
+// ReplicationPoller follows database replication groups (dbreplication.Service).
+type ReplicationPoller interface {
+	PollStatus()
+	FailStale() (int, error)
+}
+
+// replicationPollInterval is how often database replicas are checked.
+const replicationPollInterval = 2 * time.Minute
 
 // StaleMigrationSweeper fails app migrations without news for too long (apps.MigrationRunner).
 type StaleMigrationSweeper interface {
@@ -31,8 +43,8 @@ type StaleMigrationSweeper interface {
 // staleMigrationCheckInterval is how often stale app migrations are looked for.
 const staleMigrationCheckInterval = 10 * time.Minute
 
-func NewCleanupScheduler(diagnosticSvc *node.LogDiagnosticService, monitorSvc *apps.ServiceMonitorService, migrations *apps.MigrationRunner) *CleanupScheduler {
-	return &CleanupScheduler{diagnosticSvc: diagnosticSvc, monitorSvc: monitorSvc, migrations: migrations}
+func NewCleanupScheduler(diagnosticSvc *node.LogDiagnosticService, monitorSvc *apps.ServiceMonitorService, migrations *apps.MigrationRunner, replication *dbreplication.Service) *CleanupScheduler {
+	return &CleanupScheduler{diagnosticSvc: diagnosticSvc, monitorSvc: monitorSvc, migrations: migrations, replication: replication}
 }
 
 func (s *CleanupScheduler) Start(ctx context.Context) {
@@ -43,6 +55,8 @@ func (s *CleanupScheduler) Start(ctx context.Context) {
 	defer ticker.Stop()
 	migrationTicker := time.NewTicker(staleMigrationCheckInterval)
 	defer migrationTicker.Stop()
+	replicationTicker := time.NewTicker(replicationPollInterval)
+	defer replicationTicker.Stop()
 
 	log.Println("[cleanup-scheduler] started, checking every 6 hours for expired data")
 
@@ -55,6 +69,8 @@ func (s *CleanupScheduler) Start(ctx context.Context) {
 			s.runCleanup(ctx)
 		case <-migrationTicker.C:
 			s.failStaleMigrations()
+		case <-replicationTicker.C:
+			s.followReplication()
 		}
 	}
 }
@@ -87,4 +103,16 @@ func (s *CleanupScheduler) failStaleMigrations() {
 	} else if n > 0 {
 		log.Printf("[cleanup-scheduler] marked %d app migration(s) without news for %s as failed", n, apps.MigrationStaleAfter)
 	}
+}
+
+func (s *CleanupScheduler) followReplication() {
+	if s.replication == nil {
+		return
+	}
+	if n, err := s.replication.FailStale(); err != nil {
+		log.Printf("[ERROR] cleanup-scheduler: fail stale database replication groups: %v", err)
+	} else if n > 0 {
+		log.Printf("[cleanup-scheduler] marked %d database replication group(s) without news as failed", n)
+	}
+	s.replication.PollStatus()
 }

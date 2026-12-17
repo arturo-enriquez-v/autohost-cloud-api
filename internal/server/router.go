@@ -63,6 +63,7 @@ type RouterParams struct {
 	HypervisorHandler       *handler.HypervisorHandler
 	VMHandler               *handler.VMHandler
 	AppMigrationHandler     *handler.AppMigrationHandler
+	DBReplicationHandler    *handler.DBReplicationHandler
 	NodeTerminalHandler     *handler.NodeTerminalHandler
 	NodeFileHandler         *handler.NodeFileHandler
 	PublicShareHandler      *handler.PublicShareHandler
@@ -142,6 +143,9 @@ func NewRouter(p RouterParams) *chi.Mux {
 		}
 		if p.AppMigrationHandler != nil {
 			p.AppMigrationHandler.SetRBACService(p.RBACService)
+		}
+		if p.DBReplicationHandler != nil {
+			p.DBReplicationHandler.SetRBACService(p.RBACService)
 		}
 		if p.NodeNetworkHandler != nil {
 			p.NodeNetworkHandler.SetRBACService(p.RBACService)
@@ -281,6 +285,7 @@ func NewRouter(p RouterParams) *chi.Mux {
 		r.Mount("/vms", p.VMHandler.VMRoutes())
 		r.Mount("/nodes/{nodeId}/vms", p.VMHandler.NodeScopedVMRoutes())
 		r.Mount("/nodes/{nodeId}/migrations", p.AppMigrationHandler.NodeScopedRoutes())
+		r.Mount("/db-replication/groups", p.DBReplicationHandler.Routes())
 		// Agent → POST /v1/agent/network-stats
 		r.Mount("/agent/network-stats", p.NodeNetworkHandler.Routes(nodeAuthMiddleware))
 		// Frontend → GET /v1/node-network/{nodeId}

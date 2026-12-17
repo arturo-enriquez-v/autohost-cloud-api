@@ -74,6 +74,17 @@ func TestResolveUserJobPermission_Rejected(t *testing.T) {
 		// App migrations only run through POST /v1/nodes/{nodeId}/migrations: app.import installs an archive.
 		{"app.export", `{"app_name":"ok"}`},
 		{"app.import", `{"app_name":"ok"}`},
+		// Database replication only runs through /v1/db-replication/groups: these read databases, change
+		// who may connect to them and copy them to other nodes.
+		{"db.inspect", `{"container":"postgres"}`},
+		{"db.replica.check", ""},
+		{"db.replication.prepare", `{"container":"postgres"}`},
+		{"db.replica.create", `{"container":"postgres"}`},
+		{"db.replication.status", ""},
+		{"db.replica.promote", ""},
+		{"db.replication.cleanup", ""},
+		{"db.replication.async", ""},
+		{"db.replica.remove", ""},
 	}
 	for _, tc := range cases {
 		if perm, err := ResolveUserJobPermission(tc.name, tc.params); err == nil {

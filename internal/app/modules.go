@@ -12,6 +12,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
 	"github.com/arturo/autohost-cloud-api/internal/core/assistant"
 	"github.com/arturo/autohost-cloud-api/internal/core/connectors"
+	"github.com/arturo/autohost-cloud-api/internal/core/dbreplication"
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/infra"
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
@@ -23,6 +24,7 @@ import (
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	"github.com/arturo/autohost-cloud-api/internal/handler"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
+	"github.com/arturo/autohost-cloud-api/internal/platform/secretbox"
 	"github.com/arturo/autohost-cloud-api/internal/repository/postgres"
 	"github.com/arturo/autohost-cloud-api/internal/scheduler"
 	"github.com/redis/go-redis/v9"
@@ -56,6 +58,7 @@ var RepositoryModule = fx.Provide(
 	fx.Annotate(postgres.NewExternalLogRepository, fx.As(new(node.ExternalLogRepository))),
 	fx.Annotate(postgres.NewBackupRepository, fx.As(new(apps.BackupRepository))),
 	fx.Annotate(postgres.NewAppMigrationRepository, fx.As(new(apps.AppMigrationRepository))),
+	fx.Annotate(postgres.NewDBReplicationRepository, fx.As(new(dbreplication.Repository))),
 	fx.Annotate(postgres.NewGatewayStateRepository, fx.As(new(network.GatewayStateStore))),
 	fx.Annotate(postgres.NewLogDiagnosticRepository, fx.As(new(node.LogDiagnosticRepository))),
 	fx.Annotate(postgres.NewClusterRepository, fx.As(new(infra.ClusterRepository))),
@@ -135,6 +138,24 @@ var ServiceModule = fx.Provide(
 		})
 		return runner
 	},
+	// Database replication seals the replicator's password with SECRETS_ENCRYPTION_KEY; without it, groups
+	// cannot be created. Changes are announced for the primary's and the replica's node.
+	func(repo dbreplication.Repository, jobService *jobs.JobService, grpc *grpcserver.NodeAgentServer, nodes *node.NodeService, bus *events.Bus) *dbreplication.Service {
+		box, err := secretbox.FromEnv()
+		if err != nil {
+			log.Printf("[WARN] db replication: %v: replicas cannot be created", err)
+		} else if !box.Configured() {
+			log.Printf("[WARN] db replication: %s is not set, replicas cannot be created", secretbox.EnvKey)
+		}
+		svc := dbreplication.NewService(repo, jobService, grpc, nodes, box)
+		svc.SetPublisher(func(g *dbreplication.Group) {
+			data := map[string]any{"group_id": g.ID, "status": string(g.Status), "step": g.Step}
+			for _, nodeID := range []string{g.PrimaryNodeID, g.ReplicaNodeID} {
+				bus.Publish(events.Event{Type: events.TypeDBReplicationUpdated, NodeID: nodeID, Data: data})
+			}
+		})
+		return svc
+	},
 )
 
 var HandlerModule = fx.Provide(
@@ -159,6 +180,7 @@ var HandlerModule = fx.Provide(
 	handler.NewCloudflareTunnelHandler,
 	handler.NewMarketplaceHandler,
 	handler.NewAppMigrationHandler,
+	handler.NewDBReplicationHandler,
 	handler.NewWebhookHandler,
 	handler.NewNodeReportHandler,
 	handler.NewTelegramBotHandler,
