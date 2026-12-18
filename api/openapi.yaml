@@ -10396,7 +10396,8 @@ components:
           description: The primary's image, by digest, that the replica runs.
         pg_version:
           type: string
-          example: "PostgreSQL 16.4"
+          description: The primary's server_version.
+          example: "16.16 (Debian 16.16-1.pgdg13+1)"
         primary_host:
           type: string
           description: Where the replica connects to the primary (the primary node's VPN address).

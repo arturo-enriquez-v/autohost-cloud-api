@@ -390,10 +390,7 @@ func (s *Service) checkFinished(g *Group, kind, jobID string, succeeded bool, ou
 		return
 	}
 	image := imageRef(&in)
-	version := in.Version
-	if !safeVersion.MatchString(version) {
-		version = ""
-	}
+	version := displayVersion(in.Version)
 	step := StepPreparing
 	applied, err := s.repo.Transition(g.ID, []Status{StatusProvisioning}, []string{StepChecking}, Update{
 		Step: &step, Password: &sealed, Image: &image, PGVersion: &version,

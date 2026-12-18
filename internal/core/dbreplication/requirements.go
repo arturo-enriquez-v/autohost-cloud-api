@@ -54,7 +54,9 @@ var (
 	safeImageRef = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:-]{0,254}@sha256:[a-f0-9]{64}$`)
 	safePath     = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,255}$`)
 	safePGUser   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
-	safeVersion  = regexp.MustCompile(`^[0-9A-Za-z .()-]{1,64}$`)
+	// safeVersion is server_version as distributions build it, e.g. "16.16 (Debian 16.16-1.pgdg13+1)".
+	safeVersion    = regexp.MustCompile(`^[0-9A-Za-z .,()+~_:-]{1,64}$`)
+	leadingVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*`)
 )
 
 // unmetRequirements lists, in words for the user, why the primary cannot be replicated to the node.
@@ -183,4 +185,13 @@ func scramVerifier(password string) (string, error) {
 	stored := sha256.Sum256(mac(salted, "Client Key"))
 	b64 := base64.StdEncoding.EncodeToString
 	return fmt.Sprintf("SCRAM-SHA-256$%d:%s$%s:%s", iterations, b64(salt), b64(stored[:]), b64(mac(salted, "Server Key"))), nil
+}
+
+// displayVersion is the server_version db.inspect reported, kept for the user to read: as is when it looks
+// like a version, else its leading number.
+func displayVersion(v string) string {
+	if safeVersion.MatchString(v) {
+		return v
+	}
+	return leadingVersion.FindString(v)
 }
