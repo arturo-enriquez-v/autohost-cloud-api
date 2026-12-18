@@ -34,6 +34,31 @@ type inspectResult struct {
 	SyncStandbyNames   string   `json:"synchronous_standby_names"`
 	DatabaseSizeBytes  int64    `json:"database_size_bytes"`
 	OtherMounts        []string `json:"other_mounts"`
+	PublishedPorts     []struct {
+		HostIP   string `json:"host_ip"`
+		HostPort string `json:"host_port"`
+	} `json:"published_ports"`
+	Networks []string `json:"networks"`
+}
+
+// switchBlocker says why a group's replica, as db.inspect describes it, cannot take the primary's place,
+// or "" if it can. Its node must reach it over the VPN: it publishes port 5432 there, or a relay can join
+// it on a user-defined network (the agent puts the replicas it creates on one).
+func switchBlocker(in *inspectResult, vpnIP string) string {
+	if !in.Running || !in.InRecovery {
+		return "the replica is not running as a replica"
+	}
+	for _, p := range in.PublishedPorts {
+		if p.HostIP == "" || p.HostIP == "0.0.0.0" || p.HostIP == "::" || p.HostIP == vpnIP {
+			return ""
+		}
+	}
+	for _, n := range in.Networks {
+		if n != "bridge" && n != "host" && n != "none" {
+			return ""
+		}
+	}
+	return "the replica neither publishes its port on the VPN nor is on a user-defined network, so no relay can reach it"
 }
 
 // checkResult is db.replica.check's output.

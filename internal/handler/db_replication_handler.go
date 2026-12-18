@@ -25,6 +25,7 @@ type dbReplicator interface {
 	List(userID string) ([]*dbreplication.Group, error)
 	Promote(userID, id string) (*dbreplication.Group, error)
 	MakeAsync(userID, id string) (*dbreplication.Group, error)
+	Switch(userID, id string) (*dbreplication.Group, error)
 	Delete(userID, id string, deleteVolume bool) (*dbreplication.Group, error)
 }
 
@@ -53,6 +54,7 @@ func (h *DBReplicationHandler) Routes() http.Handler {
 	r.Get("/{groupId}", h.get)
 	r.Post("/{groupId}/promote", h.promote)
 	r.Post("/{groupId}/async", h.makeAsync)
+	r.Post("/{groupId}/switch", h.switchRoles)
 	r.Delete("/{groupId}", h.delete)
 	return r
 }
@@ -201,6 +203,22 @@ func (h *DBReplicationHandler) makeAsync(w http.ResponseWriter, r *http.Request)
 	response.RespondJSON(w, http.StatusAccepted, g)
 }
 
+// switchRoles swaps the primary and the replica: the primary stops, the replica is promoted and the old
+// primary follows it.
+// POST /v1/db-replication/groups/{groupId}/switch
+func (h *DBReplicationHandler) switchRoles(w http.ResponseWriter, r *http.Request) {
+	userID, g, ok := h.group(w, r, identity.PermContainersDeploy)
+	if !ok {
+		return
+	}
+	g, err := h.svc.Switch(userID, g.ID)
+	if err != nil {
+		h.respondError(w, "switch the roles of", err)
+		return
+	}
+	response.RespondJSON(w, http.StatusAccepted, g)
+}
+
 // delete removes the replica and the primary's replication settings; delete_volume=true also deletes the
 // replica's data.
 // DELETE /v1/db-replication/groups/{groupId}
@@ -241,7 +259,9 @@ func (h *DBReplicationHandler) respondError(w http.ResponseWriter, op string, er
 		errors.Is(err, dbreplication.ErrNodeWithoutVPN),
 		errors.Is(err, dbreplication.ErrNotPromotable),
 		errors.Is(err, dbreplication.ErrNotSync),
-		errors.Is(err, dbreplication.ErrBusy):
+		errors.Is(err, dbreplication.ErrBusy),
+		errors.Is(err, dbreplication.ErrNotSwitchable),
+		errors.Is(err, dbreplication.ErrSwitched):
 		response.RespondError(w, http.StatusConflict, sentinelMessage(err))
 	case errors.Is(err, dbreplication.ErrEncryptionUnavailable):
 		response.RespondError(w, http.StatusServiceUnavailable, dbreplication.ErrEncryptionUnavailable.Error())
@@ -257,6 +277,7 @@ func sentinelMessage(err error) string {
 		dbreplication.ErrInvalidMode, dbreplication.ErrInvalidWalKeepLimit, dbreplication.ErrInvalidContainer,
 		dbreplication.ErrSameNode, dbreplication.ErrPrimaryInUse, dbreplication.ErrNodeOffline,
 		dbreplication.ErrNodeWithoutVPN, dbreplication.ErrNotPromotable, dbreplication.ErrNotSync, dbreplication.ErrBusy,
+		dbreplication.ErrNotSwitchable, dbreplication.ErrSwitched,
 	} {
 		if errors.Is(err, s) {
 			return s.Error()

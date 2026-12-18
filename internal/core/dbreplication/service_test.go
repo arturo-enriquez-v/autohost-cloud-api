@@ -90,7 +90,7 @@ func (m *memRepo) ListRunning() ([]*Group, error) {
 func (m *memRepo) ListStale(before time.Time) ([]*Group, error) {
 	var out []*Group
 	for id, g := range m.groups {
-		if (g.Status == StatusProvisioning || g.Status == StatusRemoving) && g.UpdatedAt.Before(before) {
+		if (g.Status == StatusProvisioning || g.Status == StatusSwitching || g.Status == StatusRemoving) && g.UpdatedAt.Before(before) {
 			c, _ := m.GetByID(id)
 			out = append(out, c)
 		}
@@ -152,6 +152,11 @@ func (m *memRepo) Transition(id string, from []Status, steps []string, u Update)
 		g.Error, g.FailedJobID = nil, nil
 	}
 	set(&g.FailedJobID, u.FailedJobID)
+	if u.SwapRoles {
+		g.PrimaryNodeID, g.ReplicaNodeID = g.ReplicaNodeID, g.PrimaryNodeID
+		g.PrimaryContainer, g.ReplicaContainer = g.ReplicaContainer, g.PrimaryContainer
+		g.Switched = !g.Switched
+	}
 	return true, nil
 }
 

@@ -18,7 +18,7 @@ import (
 type fakeReplicator struct {
 	groups  map[string]*dbreplication.Group
 	created []dbreplication.CreateRequest
-	actions []string // "promote id", "async id", "delete id volume"
+	actions []string // "promote id", "async id", "switch id", "delete id volume"
 }
 
 func (f *fakeReplicator) Create(req dbreplication.CreateRequest) (*dbreplication.Group, error) {
@@ -50,6 +50,11 @@ func (f *fakeReplicator) Promote(userID, id string) (*dbreplication.Group, error
 
 func (f *fakeReplicator) MakeAsync(userID, id string) (*dbreplication.Group, error) {
 	f.actions = append(f.actions, "async "+id)
+	return f.Get(userID, id)
+}
+
+func (f *fakeReplicator) Switch(userID, id string) (*dbreplication.Group, error) {
+	f.actions = append(f.actions, "switch "+id)
 	return f.Get(userID, id)
 }
 
@@ -156,15 +161,18 @@ func TestDBReplicationGroup_Isolation(t *testing.T) {
 	}{
 		{"owner gets", "alice", http.MethodGet, "/" + aliceGroup, http.StatusOK},
 		{"owner promotes", "alice", http.MethodPost, "/" + aliceGroup + "/promote", http.StatusAccepted},
+		{"owner switches the roles", "alice", http.MethodPost, "/" + aliceGroup + "/switch", http.StatusAccepted},
 		{"owner deletes", "alice", http.MethodDelete, "/" + aliceGroup + "?delete_volume=true", http.StatusAccepted},
 		// Another user's group does not exist for the caller, whatever the action.
 		{"get another user's group", "bob", http.MethodGet, "/" + aliceGroup, http.StatusNotFound},
 		{"promote another user's group", "bob", http.MethodPost, "/" + aliceGroup + "/promote", http.StatusNotFound},
 		{"make another user's group async", "bob", http.MethodPost, "/" + aliceGroup + "/async", http.StatusNotFound},
+		{"switch another user's group", "bob", http.MethodPost, "/" + aliceGroup + "/switch", http.StatusNotFound},
 		{"delete another user's group", "bob", http.MethodDelete, "/" + aliceGroup, http.StatusNotFound},
 		{"node grants do not give the group", "carol", http.MethodPost, "/" + aliceGroup + "/promote", http.StatusNotFound},
 		// The owner who lost access to one of the nodes cannot act on it any more.
 		{"promote with a node out of reach", "alice", http.MethodPost, "/" + aliceLostGroup + "/promote", http.StatusForbidden},
+		{"switch with a node out of reach", "alice", http.MethodPost, "/" + aliceLostGroup + "/switch", http.StatusForbidden},
 		{"get with a node out of reach", "alice", http.MethodGet, "/" + aliceLostGroup, http.StatusForbidden},
 		{"invalid delete_volume", "alice", http.MethodDelete, "/" + aliceGroup + "?delete_volume=yes", http.StatusBadRequest},
 	}

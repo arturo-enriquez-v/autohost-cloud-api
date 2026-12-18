@@ -27,7 +27,7 @@ func NewDBReplicationRepository(db *sqlx.DB) *DBReplicationRepository {
 }
 
 const dbReplicationColumns = `id, user_id, engine, mode, status, step, primary_node_id, primary_container,
-	replica_node_id, replica_container, publish_replica, wal_keep_limit_mb, password_sealed,
+	replica_node_id, replica_container, publish_replica, wal_keep_limit_mb, switched, password_sealed,
 	inspect_result::text AS inspect_result, check_result::text AS check_result, image, pg_version, pgdata,
 	data_mount, admin_user, server_args, primary_host, primary_port, relay, replica_port,
 	primary_status::text AS primary_status, replica_status::text AS replica_status, lag_seconds, retained_bytes,
@@ -112,7 +112,7 @@ func (r *DBReplicationRepository) ListRunning() ([]*dbreplication.Group, error) 
 
 func (r *DBReplicationRepository) ListStale(before time.Time) ([]*dbreplication.Group, error) {
 	return r.list(`SELECT `+dbReplicationColumns+` FROM db_replication_groups
-		WHERE status IN ('provisioning', 'removing') AND updated_at < $1`, before)
+		WHERE status IN ('provisioning', 'switching', 'removing') AND updated_at < $1`, before)
 }
 
 func (r *DBReplicationRepository) Transition(id string, from []dbreplication.Status, steps []string, u dbreplication.Update) (bool, error) {
@@ -199,6 +199,11 @@ func (r *DBReplicationRepository) Transition(id string, from []dbreplication.Sta
 	case u.ClearError:
 		set = append(set, "error = NULL", "failed_job_id = NULL")
 	}
+	if u.SwapRoles {
+		// SET reads the row as it was, so each side takes the other's old value.
+		set = append(set, "primary_node_id = replica_node_id", "replica_node_id = primary_node_id",
+			"primary_container = replica_container", "replica_container = primary_container", "switched = NOT switched")
+	}
 	if u.FailedJobID != nil && isUUID(*u.FailedJobID) {
 		add("failed_job_id", *u.FailedJobID)
 	}
@@ -209,6 +214,10 @@ func (r *DBReplicationRepository) Transition(id string, from []dbreplication.Sta
 	}
 	res, err := r.db.ExecContext(context.Background(),
 		`UPDATE db_replication_groups SET `+strings.Join(set, ", ")+` WHERE `+where, args...)
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+		return false, dbreplication.ErrPrimaryInUse
+	}
 	if err != nil {
 		return false, err
 	}

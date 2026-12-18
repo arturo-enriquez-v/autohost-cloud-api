@@ -254,10 +254,10 @@ func (s *Service) Delete(userID, id string, deleteVolume bool) (*Group, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch g.Status {
-	case StatusProvisioning, StatusRemoving:
+	switch {
+	case g.Status == StatusProvisioning || g.Status == StatusRemoving || g.Status == StatusSwitching:
 		return nil, ErrBusy
-	case StatusPromoted:
+	case g.Status == StatusPromoted:
 		if s.dispatcher.IsNodeConnected(g.PrimaryNodeID) {
 			_, _ = s.dispatch(g, g.PrimaryNodeID, cmdCleanup, jobCleanupPrimary,
 				map[string]any{"container": g.PrimaryContainer, "group_id": g.ID}, nil)
@@ -268,6 +268,9 @@ func (s *Service) Delete(userID, id string, deleteVolume bool) (*Group, error) {
 		g.Status = StatusRemoving
 		s.announce(g)
 		return g, nil
+	case g.Switched:
+		// The replica removal deletes the copy the group created, which is the primary now.
+		return nil, ErrSwitched
 	}
 	removing, zero, none := StatusRemoving, 0, StepNone
 	ok, err := s.repo.Transition(g.ID, []Status{StatusStreaming, StatusLagging, StatusBroken, StatusFailed}, nil,
@@ -328,6 +331,8 @@ func (s *Service) HandleJobResult(job *jobs.Job, succeeded bool, output string) 
 		s.asyncFinished(g, kind, job.ID, succeeded)
 	case jobRemovePrimary, jobRemoveReplica:
 		s.removalFinished(g, job.ID, succeeded)
+	case jobSwitchCheck, jobSwitchStop, jobSwitchPromote, jobSwitchPrepare, jobSwitchFollow, jobSwitchRestart:
+		s.handleSwitchResult(g, kind, job.ID, succeeded, output)
 	case jobCleanupPrimary:
 		if !succeeded {
 			log.Printf("[db-replication] group %s: cleanup of the primary failed (job %s)", g.ID, job.ID)
@@ -679,7 +684,8 @@ func (s *Service) PollStatus() {
 	}
 }
 
-// FailStale fails the groups whose set-up or removal stopped reporting.
+// FailStale fails the groups whose set-up or removal stopped reporting. A switch that stopped reporting
+// leaves the group broken: its nodes may be halfway.
 func (s *Service) FailStale() (int, error) {
 	groups, err := s.repo.ListStale(s.now().Add(-removingStaleAfter))
 	if err != nil {
@@ -691,6 +697,9 @@ func (s *Service) FailStale() (int, error) {
 			continue
 		}
 		failed, msg := StatusFailed, errStale
+		if g.Status == StatusSwitching {
+			failed = StatusBroken
+		}
 		none := StepNone
 		if applied, _ := s.repo.Transition(g.ID, []Status{g.Status}, nil, Update{Status: &failed, Step: &none, Error: &msg}); applied {
 			n++

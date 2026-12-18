@@ -4202,7 +4202,7 @@ paths:
         "404":
           $ref: "#/components/responses/DBReplicationGroupNotFound"
         "409":
-          description: The group is being set up or removed.
+          description: The group is being set up, switched or removed, or its roles are switched.
           content:
             application/json:
               schema:
@@ -4247,6 +4247,53 @@ paths:
                 error: "only a replica that is set up can be promoted"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /v1/db-replication/groups/{groupId}/switch:
+    parameters:
+      - $ref: "#/components/parameters/DBReplicationGroupIDPath"
+    post:
+      operationId: switchDBReplicationRoles
+      tags: [Database replication]
+      summary: Switch the primary and the replica
+      description: |
+        Requires `containers:deploy` on both nodes, both online, and a `streaming` group. The group becomes
+        `switching`: the primary shuts down cleanly, the replica is promoted once it has replayed all of
+        it, is prepared as the primary, and the old primary starts as its replica, without copying the data
+        again. Writes pause for a few seconds; clients must then connect to the new primary. If the replica
+        cannot be promoted the primary starts again and the group keeps streaming, with an `error`; a failure
+        after the promotion leaves the group `broken`. `switched` tells the roles are swapped; call it again
+        to switch them back.
+      responses:
+        "202":
+          description: Switch started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBReplicationGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/DBReplicationGroupNotFound"
+        "409":
+          description: The group is not streaming, or a node is offline or without a VPN address.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "the roles can only be switched while the replica is streaming"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: The server cannot read the replication password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "the server cannot store the replication password: set SECRETS_ENCRYPTION_KEY"
 
   /v1/db-replication/groups/{groupId}/async:
     parameters:
@@ -10353,7 +10400,7 @@ components:
     DBReplicationGroup:
       type: object
       required: [id, user_id, engine, mode, status, step, primary_node_id, primary_container, replica_node_id,
-        replica_container, publish_replica, wal_keep_limit_mb, warnings, created_at, updated_at]
+        replica_container, publish_replica, wal_keep_limit_mb, switched, warnings, created_at, updated_at]
       properties:
         id:
           type: string
@@ -10370,13 +10417,15 @@ components:
           enum: [async, sync]
         status:
           type: string
-          enum: [provisioning, streaming, lagging, broken, promoted, failed, removing]
+          enum: [provisioning, streaming, lagging, broken, promoted, failed, removing, switching]
           description: "`lagging` is a replica more than a minute behind; `broken` one that failed two status
-            checks in a row (disconnected, a node offline, or the primary dropped the WAL it needed)."
+            checks in a row (disconnected, a node offline, or the primary dropped the WAL it needed);
+            `switching` a group whose roles are being swapped."
         step:
           type: string
-          enum: ["", checking, preparing, copying]
-          description: Set-up step while `provisioning`.
+          enum: ["", checking, preparing, copying, stopping, promoting, following]
+          description: "Step while `provisioning` (checking, preparing, copying) or `switching` (checking,
+            stopping, promoting, preparing, following)."
         primary_node_id:
           type: string
           format: uuid
@@ -10391,6 +10440,10 @@ components:
           type: boolean
         wal_keep_limit_mb:
           type: integer
+        switched:
+          type: boolean
+          description: The roles are swapped. The primary is the copy the group created and the replica the
+            original container. A switched group cannot be deleted; switch it back or promote the replica.
         image:
           type: string
           description: The primary's image, by digest, that the replica runs.

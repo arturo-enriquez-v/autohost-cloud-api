@@ -28,6 +28,8 @@ const (
 	StatusPromoted     Status = "promoted"
 	StatusFailed       Status = "failed"
 	StatusRemoving     Status = "removing"
+	// StatusSwitching is a group whose primary and replica are swapping roles.
+	StatusSwitching Status = "switching"
 )
 
 // Steps of a group being set up.
@@ -36,6 +38,15 @@ const (
 	StepChecking  = "checking"
 	StepPreparing = "preparing"
 	StepCopying   = "copying"
+)
+
+// Steps of a group switching roles: checking the replica can be a primary, stopping the primary,
+// promoting the replica, preparing it as the primary (StepPreparing) and starting the old primary as its
+// replica.
+const (
+	StepStopping  = "stopping"
+	StepPromoting = "promoting"
+	StepFollowing = "following"
 )
 
 // runningStatuses are those of a set-up group whose replica follows the primary.
@@ -53,6 +64,8 @@ var (
 	ErrNotPromotable         = errors.New("only a replica that is set up can be promoted")
 	ErrNotSync               = errors.New("the group is not synchronous")
 	ErrBusy                  = errors.New("the group is busy: wait until the current step ends")
+	ErrNotSwitchable         = errors.New("the roles can only be switched while the replica is streaming")
+	ErrSwitched              = errors.New("the roles are switched: switch them back before deleting the group, or promote the replica")
 	ErrEncryptionUnavailable = errors.New("the server cannot store the replication password: set SECRETS_ENCRYPTION_KEY")
 )
 
@@ -70,6 +83,9 @@ type Group struct {
 	ReplicaContainer string `db:"replica_container" json:"replica_container"`
 	PublishReplica   bool   `db:"publish_replica"   json:"publish_replica"`
 	WalKeepLimitMB   int    `db:"wal_keep_limit_mb" json:"wal_keep_limit_mb"`
+	// Switched says the roles were switched an odd number of times: the primary is the copy the group
+	// created and the replica the user's original container.
+	Switched bool `db:"switched" json:"switched"`
 
 	PasswordSealed *string `db:"password_sealed" json:"-"`
 	InspectResult  *string `db:"inspect_result"  json:"-"`
@@ -132,6 +148,8 @@ type Update struct {
 	Error         *string
 	FailedJobID   *string
 	ClearError    bool
+	// SwapRoles swaps the primary and replica nodes and containers and flips Switched.
+	SwapRoles bool
 }
 
 // Job kinds: which step a job result belongs to.
@@ -148,6 +166,13 @@ const (
 	jobRemovePrimary  = "remove_primary"
 	jobRemoveReplica  = "remove_replica"
 	jobCleanupPrimary = "cleanup_primary"
+
+	jobSwitchCheck   = "switch_check"
+	jobSwitchStop    = "switch_stop"
+	jobSwitchPromote = "switch_promote"
+	jobSwitchPrepare = "switch_prepare"
+	jobSwitchFollow  = "switch_follow"
+	jobSwitchRestart = "switch_restart"
 )
 
 // Repository stores groups. Every query a user triggers filters by the owner.
@@ -157,7 +182,7 @@ type Repository interface {
 	ListByUser(userID string) ([]*Group, error)
 	// ListRunning returns the set-up groups whose replica follows the primary.
 	ListRunning() ([]*Group, error)
-	// ListStale returns groups provisioning or removing without news since before.
+	// ListStale returns groups provisioning, switching or removing without news since before.
 	ListStale(before time.Time) ([]*Group, error)
 	// Transition applies u if the group's status is one of from (and, when steps is not empty, its step one
 	// of steps). It reports whether it applied.
