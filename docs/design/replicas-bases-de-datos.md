@@ -156,7 +156,53 @@ Para cuando el principal se pierda o haya que cambiar de nodo:
 3. El grupo pasa a `promoted`: la réplica es ahora un contenedor independiente. Si el antiguo principal
    responde, se borran su slot y su línea de `pg_hba.conf`.
 
-Reincorporar el antiguo principal como réplica del nuevo es la etapa 3.
+La guarda de `db.replica.promote` es que el contenedor sea un standby con `primary_slot_name` igual al slot
+del grupo, no sus etiquetas: tras un cambio de papeles la réplica es el contenedor original del usuario. Al
+promover se quita `synchronous_standby_names` si apunta al grupo: la copia de un principal síncrono lo hereda
+y esperaría en cada commit a una réplica que no tiene.
+
+Reincorporar el antiguo principal como réplica del nuevo tras una pérdida es la etapa 3; el cambio planificado
+de papeles, con los dos vivos, está en 5.8.
+
+### 5.8 Cambiar los papeles (switchover planificado)
+
+Intercambia principal y réplica sin volver a copiar los datos, y se puede repetir en los dos sentidos. Solo
+desde `streaming` y con los dos nodos conectados. El grupo pasa a `switching` con estos pasos:
+
+1. `checking`: `db.inspect` de la réplica. Su nodo tiene que poder publicarla como principal (puerto publicado
+   en la VPN, o una red definida por el usuario para el relay). `db.replica.create` mete la réplica en la red
+   `autohost-dbnet-<grupo>` para que siempre se pueda, y `db.replica.remove` la borra.
+2. `stopping`: `db.switchover.stop` en el principal. Comprueba que es el principal del grupo y que la réplica
+   está en `streaming`, hace `CHECKPOINT` y lo para con `docker stop -t 120` (parada rápida: manda el último
+   WAL a la réplica antes de salir). Lee con `pg_controldata` que quedó `shut down` y la posición de su último
+   checkpoint, que es el final de su WAL. Si algo falla una vez parado, lo arranca de nuevo.
+3. `promoting`: `db.switchover.promote` en la réplica. Espera hasta 60 s a que `pg_last_wal_replay_lsn()` pase
+   de esa posición (entonces tiene todo lo que tenía el principal) y promueve. Si no llega, no promueve y lo
+   dice en la salida; la API arranca el principal (`db.switchover.restart`) y el grupo sigue en `streaming`
+   con un error.
+4. `preparing`: `db.replication.prepare` en la réplica promovida, como con cualquier principal: rol, regla de
+   `pg_hba.conf`, slot, límite de WAL y modo síncrono. Al terminar, la API intercambia en el grupo nodos y
+   contenedores, guarda la nueva dirección y relay, y cambia `switched`.
+5. `following`: `db.switchover.follow` en el antiguo principal, parado. En un contenedor auxiliar de su imagen
+   sobre sus volúmenes comprueba que está `shut down` y que su `pg_hba.conf` tiene la regla del grupo, escribe
+   `standby.signal` y `primary_conninfo`/`primary_slot_name` en `postgresql.auto.conf` (la contraseña va por
+   el entorno, no en la línea de órdenes) y quita `synchronous_standby_names`. Borra su relay, arranca como
+   standby y borra el slot que le quedaba de principal. Su WAL acaba justo donde empieza el nuevo timeline
+   del otro, así que sigue sin `pg_rewind`.
+
+Si algo falla antes de promover, todo vuelve a como estaba. Si falla después, el grupo queda `broken` con el
+error: arrancar el antiguo principal tal cual dejaría dos copias de escritura. Si el seguimiento falla en modo
+síncrono, el nuevo principal deja de esperar (`auto_async`). Un grupo con `switched` no se puede eliminar
+(409): la eliminación borra la copia que creó el grupo, que ahora es el principal. Hay que volver a cambiar
+los papeles o promover la réplica.
+
+Las escrituras se paran unos segundos, del paso 2 al 3, y las aplicaciones tienen que conectarse después al
+nuevo principal; eso es la etapa 4.
+
+Las tres cosas de las que depende se probaron con Docker antes de escribirlo:
+- la parada rápida manda el WAL final al standby;
+- un slot físico se puede borrar en un standby;
+- el antiguo principal sigue el nuevo timeline tras una parada limpia.
 
 ### 5.7 Eliminar la réplica
 
@@ -204,6 +250,7 @@ uno):
 | `GET /v1/db-replication/groups/{id}` | Detalle y estado |
 | `POST /v1/db-replication/groups/{id}/promote` | Promueve la réplica |
 | `POST /v1/db-replication/groups/{id}/async` | Pasa a modo asíncrono |
+| `POST /v1/db-replication/groups/{id}/switch` | Intercambia principal y réplica (5.8) |
 | `DELETE /v1/db-replication/groups/{id}` | Elimina la réplica (`?delete_volume=true`) |
 
 El montaje es una secuencia de jobs como la de las migraciones, que avanza con sus resultados (`OnJobResult`):
@@ -212,7 +259,7 @@ El montaje es una secuencia de jobs como la de las migraciones, que avanza con s
 no hay un endpoint de inspección previo: los requisitos se comprueban en el primer paso y, si falta alguno, el
 grupo queda `failed` con la lista. Cada cambio se anuncia con el evento `db_replication.updated` a los dos
 nodos. El scheduler pide el estado de cada grupo cada dos minutos y da por fallidos los grupos sin noticias
-(7 h montando, 1 h eliminando).
+(7 h montando, 1 h eliminando); un cambio de papeles sin noticias en 1 h queda `broken`.
 
 ## 9. Panel
 
@@ -224,8 +271,9 @@ nodos. El scheduler pide el estado de cada grupo cada dos minutos y da por falli
   en vivo del nodo), nodo réplica, modo, publicar lecturas y límite de WAL. Los requisitos que no se cumplan
   aparecen como error del paso de comprobación.
 - Detalle (`/clusters/databases/{id}`): topología, pasos de montaje, salud (retraso, WAL retenido frente al
-  límite, última comprobación), ajustes, avisos, el error del job que falló y las acciones (promover, pasar a
-  asíncrono, eliminar u olvidar si está promovido).
+  límite, última comprobación), ajustes, avisos, el error del job que falló y las acciones (cambiar papeles,
+  promover, pasar a asíncrono, eliminar u olvidar si está promovido). Al cambiar papeles se ven sus pasos, y una
+  nota avisa cuando los papeles están intercambiados.
 - En la página del nodo, Containers marca el principal, el gateway (relay) y la réplica con un enlace a su
   clúster, y avisa al pararlos o borrarlos. "Replicate database" abre la página de creación con el nodo y el
   contenedor elegidos.
@@ -247,7 +295,7 @@ nodos. El scheduler pide el estado de cada grupo cada dos minutos y da por falli
   Límite conocido: si la base de datos principal está en el mismo nodo que la API, no hay nadie que haga el
   failover.
 - **Etapa 3 (vuelta)**: el antiguo principal se reconstruye como réplica (`pg_rewind` o `pg_basebackup`) y,
-  cuando va al día, cambio planificado sin pérdida: parar escrituras, esperar retraso 0, intercambiar papeles.
+  cuando va al día, se vuelve con el cambio de papeles de 5.8.
   El failback automático, solo tras un tiempo estable para no oscilar.
 - **Etapa 4 (clientes)**: la cadena multi-host de libpq (`host=a,b target_session_attrs=read-write`) es lo más
   sencillo; después un nombre en la VPN que AutoHost actualiza, o un proxy.
