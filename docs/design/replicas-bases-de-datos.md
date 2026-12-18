@@ -297,6 +297,8 @@ nodos. El scheduler pide el estado de cada grupo cada dos minutos y da por falli
 - **Etapa 3 (vuelta)**: el antiguo principal se reconstruye como réplica (`pg_rewind` o `pg_basebackup`) y,
   cuando va al día, se vuelve con el cambio de papeles de 5.8.
   El failback automático, solo tras un tiempo estable para no oscilar.
+- **Proxy (dirección estable)**: diseñado en `proxy-bases-de-datos.md`. Se adelanta a la etapa 2 porque el
+  failover lo necesita.
 - **Etapa 4 (clientes)**: la cadena multi-host de libpq (`host=a,b target_session_attrs=read-write`) es lo más
   sencillo; después un nombre en la VPN que AutoHost actualiza, o un proxy.
 
