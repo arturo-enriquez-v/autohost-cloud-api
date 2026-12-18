@@ -1884,6 +1884,7 @@ paths:
         | Command | Permission |
         |---|---|
         | `container.list`, `container.stats.<name>`, `container.logs.<name>` | `containers:read` |
+        | `docker.networks.list` (the user-defined networks and the containers on each) | `containers:read` |
         | `container.{start,stop,restart,remove}.<name>` | `containers:action` |
         | `app.{start,stop,restart}` (params `{"app_name": "..."}`) | `containers:action` |
         | `app.remove` (params `{"app_name": "...", "delete_volumes": true}`; `delete_volumes` is optional and also deletes the volumes Docker Compose created for the app) | `containers:deploy` |

@@ -23,6 +23,7 @@ func TestResolveUserJobPermission_Allowed(t *testing.T) {
 		{"vm.start.ubuntu-1", "", identity.PermVMsAction},
 		{"vm.destroy.ubuntu-1", "", identity.PermVMsManage},
 		{"docker.install", "", identity.PermNodeUpdate},
+		{"docker.networks.list", "", identity.PermContainersRead},
 		{"app.start", `{"app_name":"nextcloud"}`, identity.PermContainersAction},
 		{"app.remove", `{"app_name":"nextcloud"}`, identity.PermContainersDeploy},
 		{"app.remove", `{"app_name":"nextcloud","delete_volumes":true}`, identity.PermContainersDeploy},
@@ -85,6 +86,14 @@ func TestResolveUserJobPermission_Rejected(t *testing.T) {
 		{"db.replication.cleanup", ""},
 		{"db.replication.async", ""},
 		{"db.replica.remove", ""},
+		{"db.switchover.stop", ""},
+		{"db.switchover.promote", ""},
+		{"db.switchover.follow", ""},
+		{"db.switchover.restart", ""},
+		// A proxy forwards a network's connections to a database: only through the cluster's access points.
+		{"db.proxy.apply", ""},
+		{"db.proxy.remove", ""},
+		{"docker.networks.list", `{"x":1}`},
 	}
 	for _, tc := range cases {
 		if perm, err := ResolveUserJobPermission(tc.name, tc.params); err == nil {

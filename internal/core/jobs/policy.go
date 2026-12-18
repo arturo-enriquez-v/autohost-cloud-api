@@ -39,12 +39,14 @@ var ErrJobNotDispatchable = errors.New("this command cannot be dispatched direct
 
 // fixedJobPermissions lists parameterless built-in commands and the permission each requires.
 var fixedJobPermissions = map[string]string{
-	"container.list":   identity.PermContainersRead,
-	"caddy.status":     identity.PermNetworkRead,
-	"swarm.info":       identity.PermJobsRun,
-	"swarm.tasks.list": identity.PermJobsRun,
-	"vm.list":          identity.PermVMsRead,
-	"docker.install":   identity.PermNodeUpdate,
+	"container.list": identity.PermContainersRead,
+	// docker.networks.list names the node's networks and the containers on each, as container.list does.
+	"docker.networks.list": identity.PermContainersRead,
+	"caddy.status":         identity.PermNetworkRead,
+	"swarm.info":           identity.PermJobsRun,
+	"swarm.tasks.list":     identity.PermJobsRun,
+	"vm.list":              identity.PermVMsRead,
+	"docker.install":       identity.PermNodeUpdate,
 }
 
 // ResolveUserJobPermission validates a user-dispatched command (and its params) and returns the node
