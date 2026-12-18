@@ -122,10 +122,15 @@ Un único índice: un punto de acceso por grupo y nodo.
 
 | Ruta | Permiso |
 |---|---|
-| `GET /v1/db-replication/groups/{id}/endpoints` | ver el grupo |
 | `POST /v1/db-replication/groups/{id}/endpoints` `{node_id, networks, publish_port}` | `containers:deploy` en ese nodo y ser dueño del grupo |
 | `PATCH …/endpoints/{endpointId}` (redes y puerto) | igual |
 | `DELETE …/endpoints/{endpointId}` | igual |
+
+Los puntos de acceso van dentro del grupo (`endpoints` en `GET` del grupo y de la lista): no hay una ruta
+para listarlos. Las redes del nodo se piden con el job `docker.networks.list` por `/v1/jobs` (con
+`containers:read`, como `container.list`). Los jobs de un punto de acceso guardan su `endpoint_id` en
+`db_replication_jobs`. Solo cuenta el resultado del último `apply` enviado (`last_job_id`): uno anterior que
+llega tarde no cambia nada.
 
 Notas sobre permisos y redes:
 - El proxy no da acceso a los datos (hacen falta las credenciales de Postgres). Por eso no pide
