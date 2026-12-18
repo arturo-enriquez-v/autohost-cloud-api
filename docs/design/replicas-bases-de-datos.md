@@ -216,12 +216,19 @@ nodos. El scheduler pide el estado de cada grupo cada dos minutos y da por falli
 
 ## 9. Panel
 
-- En la página del nodo, en Containers, una acción "Replicate database" en los contenedores de Postgres.
-- Diálogo: nodo réplica (solo nodos con la misma arquitectura), modo con su explicación, publicar lecturas,
-  límite de WAL. Los requisitos que no se cumplan aparecen como error del paso de comprobación.
-- Progreso por pasos (inspección, preparar principal, copia inicial, arranque) como en la migración.
-- Una sección "Database replication" con los grupos: miembros, estado, retraso, WAL retenido y acciones
-  (promover, pasar a asíncrono, eliminar).
+- En **Clusters**, dos pestañas: *Service clusters* (Docker Swarm) y *Database clusters*. En el panel cada grupo
+  se llama "database cluster"; en la API y la base de datos sigue siendo un grupo de replicación.
+- El listado muestra cada clúster con su estado, modo, retraso y una topología pequeña (principal → gateway
+  si hace falta → réplica).
+- Crear (`/clusters/databases/new`): nodo y contenedor Postgres de cualquier nodo (con la lista de contenedores
+  en vivo del nodo), nodo réplica, modo, publicar lecturas y límite de WAL. Los requisitos que no se cumplan
+  aparecen como error del paso de comprobación.
+- Detalle (`/clusters/databases/{id}`): topología, pasos de montaje, salud (retraso, WAL retenido frente al
+  límite, última comprobación), ajustes, avisos, el error del job que falló y las acciones (promover, pasar a
+  asíncrono, eliminar u olvidar si está promovido).
+- En la página del nodo, Containers marca el principal, el gateway (relay) y la réplica con un enlace a su
+  clúster, y avisa al pararlos o borrarlos. "Replicate database" abre la página de creación con el nodo y el
+  contenedor elegidos.
 
 ## 10. Plan de trabajo de la etapa 1
 
