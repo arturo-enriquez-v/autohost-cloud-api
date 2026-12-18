@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // applies returns the db.proxy.apply jobs sent to a node, in order.
@@ -209,14 +210,28 @@ func TestEndpoint_RemovedWithTheGroup(t *testing.T) {
 func TestEndpoint_PollReappliesOnConnectedNodes(t *testing.T) {
 	h := newHarness(t)
 	h.endpoint(h.provision(ModeAsync))
+	ready := map[string]any{"target": primaryVPN + ":5432", "paused": false}
+	h.reportJob(h.applies(appNode)[0], true, ready)
 	before := len(h.applies(appNode))
 	h.svc.PollStatus()
 	if len(h.applies(appNode)) != before+1 {
 		t.Fatal("the poll did not apply the access point again")
 	}
-	h.agents.offline[appNode] = true
+	// The node has not answered yet: the next poll does not pile up another apply...
 	h.svc.PollStatus()
 	if len(h.applies(appNode)) != before+1 {
+		t.Fatal("the poll sent an apply while the last one was pending")
+	}
+	// ...until the node has had long enough.
+	h.svc.now = func() time.Time { return time.Now().Add(endpointApplyPatience + time.Minute) }
+	h.svc.PollStatus()
+	if len(h.applies(appNode)) != before+2 {
+		t.Fatal("the poll gave up on an apply that never came back")
+	}
+	h.reportJob(h.applies(appNode)[before+1], true, ready)
+	h.agents.offline[appNode] = true
+	h.svc.PollStatus()
+	if len(h.applies(appNode)) != before+2 {
 		t.Fatal("the poll queued an apply for an offline node")
 	}
 }

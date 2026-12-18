@@ -264,7 +264,7 @@ func (m *memRepo) UpdateEndpointSpec(id string, networks []string, publishPort *
 
 func (m *memRepo) EndpointApplying(id, jobID string) error {
 	e := m.endpoints[id]
-	e.Status, e.LastJobID = EndpointApplying, &jobID
+	e.Status, e.LastJobID, e.UpdatedAt = EndpointApplying, &jobID, time.Now()
 	return nil
 }
 

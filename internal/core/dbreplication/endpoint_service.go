@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Agent commands of access points (autohost-agent internal/dispatcher/db_proxy.go).
@@ -190,8 +191,12 @@ func (s *Service) applyEndpoints(g *Group) {
 	}
 }
 
+// endpointApplyPatience is how long the poll waits for an apply before it sends another one.
+const endpointApplyPatience = 10 * time.Minute
+
 // reconcileEndpoints applies again the access points of connected nodes: the apply changes nothing when
-// the proxy is as it should be, and brings back one that was removed or missed a change.
+// the proxy is as it should be, and brings back one that was removed or missed a change. An access point
+// still waiting for its last apply is left alone for a while, so a busy node does not pile them up.
 func (s *Service) reconcileEndpoints(g *Group) {
 	eps, err := s.repo.ListEndpoints(g.ID)
 	if err != nil {
@@ -199,6 +204,9 @@ func (s *Service) reconcileEndpoints(g *Group) {
 		return
 	}
 	for _, e := range eps {
+		if e.Status == EndpointApplying && e.UpdatedAt.After(s.now().Add(-endpointApplyPatience)) {
+			continue
+		}
 		if s.dispatcher.IsNodeConnected(e.NodeID) {
 			s.applyEndpoint(g, e)
 		}
