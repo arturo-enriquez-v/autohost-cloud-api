@@ -26,6 +26,10 @@ type dbReplicator interface {
 	Promote(userID, id string) (*dbreplication.Group, error)
 	MakeAsync(userID, id string) (*dbreplication.Group, error)
 	Switch(userID, id string) (*dbreplication.Group, error)
+	CreateEndpoint(userID, groupID string, req dbreplication.EndpointRequest) (*dbreplication.Endpoint, error)
+	GetEndpoint(userID, groupID, endpointID string) (*dbreplication.Group, *dbreplication.Endpoint, error)
+	UpdateEndpoint(userID, groupID, endpointID string, req dbreplication.EndpointRequest) (*dbreplication.Endpoint, error)
+	DeleteEndpoint(userID, groupID, endpointID string) error
 	Delete(userID, id string, deleteVolume bool) (*dbreplication.Group, error)
 }
 
@@ -55,6 +59,9 @@ func (h *DBReplicationHandler) Routes() http.Handler {
 	r.Post("/{groupId}/promote", h.promote)
 	r.Post("/{groupId}/async", h.makeAsync)
 	r.Post("/{groupId}/switch", h.switchRoles)
+	r.Post("/{groupId}/endpoints", h.createEndpoint)
+	r.Patch("/{groupId}/endpoints/{endpointId}", h.updateEndpoint)
+	r.Delete("/{groupId}/endpoints/{endpointId}", h.deleteEndpoint)
 	r.Delete("/{groupId}", h.delete)
 	return r
 }
@@ -219,6 +226,103 @@ func (h *DBReplicationHandler) switchRoles(w http.ResponseWriter, r *http.Reques
 	response.RespondJSON(w, http.StatusAccepted, g)
 }
 
+type endpointRequest struct {
+	NodeID      string   `json:"node_id"`
+	Alias       string   `json:"alias"`
+	Networks    []string `json:"networks"`
+	PublishPort string   `json:"publish_port"`
+}
+
+func decodeEndpointRequest(w http.ResponseWriter, r *http.Request) (endpointRequest, bool) {
+	var req endpointRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
+		return req, false
+	}
+	return req, true
+}
+
+// createEndpoint adds an access point: a proxy on a node that forwards to the cluster's primary. It
+// needs containers:deploy on that node, where it runs a container and joins the apps' networks.
+// POST /v1/db-replication/groups/{groupId}/endpoints
+func (h *DBReplicationHandler) createEndpoint(w http.ResponseWriter, r *http.Request) {
+	userID, g, ok := h.group(w, r, identity.PermContainersRead)
+	if !ok {
+		return
+	}
+	req, ok := decodeEndpointRequest(w, r)
+	if !ok {
+		return
+	}
+	if _, err := uuid.Parse(req.NodeID); err != nil {
+		response.RespondError(w, http.StatusBadRequest, "invalid node_id")
+		return
+	}
+	if !h.hasNodePerms(r, userID, identity.PermContainersDeploy, req.NodeID) {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	e, err := h.svc.CreateEndpoint(userID, g.ID, dbreplication.EndpointRequest{
+		NodeID: req.NodeID, Alias: req.Alias, Networks: req.Networks, PublishPort: req.PublishPort,
+	})
+	if err != nil {
+		h.respondError(w, "add an access point to", err)
+		return
+	}
+	response.RespondJSON(w, http.StatusAccepted, e)
+}
+
+// endpoint loads an access point of a group of the user and checks containers:deploy on its node.
+func (h *DBReplicationHandler) endpoint(w http.ResponseWriter, r *http.Request) (string, *dbreplication.Group, *dbreplication.Endpoint, bool) {
+	userID, g, ok := h.group(w, r, identity.PermContainersRead)
+	if !ok {
+		return "", nil, nil, false
+	}
+	_, e, err := h.svc.GetEndpoint(userID, g.ID, chi.URLParam(r, "endpointId"))
+	if err != nil {
+		h.respondError(w, "get the access point of", err)
+		return "", nil, nil, false
+	}
+	if !h.hasNodePerms(r, userID, identity.PermContainersDeploy, e.NodeID) {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
+		return "", nil, nil, false
+	}
+	return userID, g, e, true
+}
+
+// updateEndpoint changes the networks and published port of an access point.
+// PATCH /v1/db-replication/groups/{groupId}/endpoints/{endpointId}
+func (h *DBReplicationHandler) updateEndpoint(w http.ResponseWriter, r *http.Request) {
+	userID, g, e, ok := h.endpoint(w, r)
+	if !ok {
+		return
+	}
+	req, ok := decodeEndpointRequest(w, r)
+	if !ok {
+		return
+	}
+	e, err := h.svc.UpdateEndpoint(userID, g.ID, e.ID, dbreplication.EndpointRequest{Networks: req.Networks, PublishPort: req.PublishPort})
+	if err != nil {
+		h.respondError(w, "change the access point of", err)
+		return
+	}
+	response.RespondJSON(w, http.StatusAccepted, e)
+}
+
+// deleteEndpoint removes an access point and its proxy.
+// DELETE /v1/db-replication/groups/{groupId}/endpoints/{endpointId}
+func (h *DBReplicationHandler) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
+	userID, g, e, ok := h.endpoint(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteEndpoint(userID, g.ID, e.ID); err != nil {
+		h.respondError(w, "remove the access point of", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // delete removes the replica and the primary's replication settings; delete_volume=true also deletes the
 // replica's data.
 // DELETE /v1/db-replication/groups/{groupId}
@@ -249,10 +353,15 @@ func (h *DBReplicationHandler) respondError(w http.ResponseWriter, op string, er
 	switch {
 	case errors.Is(err, dbreplication.ErrGroupNotFound):
 		response.RespondError(w, http.StatusNotFound, dbreplication.ErrGroupNotFound.Error())
+	case errors.Is(err, dbreplication.ErrEndpointNotFound):
+		response.RespondError(w, http.StatusNotFound, dbreplication.ErrEndpointNotFound.Error())
 	case errors.Is(err, dbreplication.ErrInvalidMode),
 		errors.Is(err, dbreplication.ErrInvalidWalKeepLimit),
 		errors.Is(err, dbreplication.ErrInvalidContainer),
-		errors.Is(err, dbreplication.ErrSameNode):
+		errors.Is(err, dbreplication.ErrSameNode),
+		errors.Is(err, dbreplication.ErrInvalidNetworks),
+		errors.Is(err, dbreplication.ErrInvalidPublishPort),
+		errors.Is(err, dbreplication.ErrEndpointNoListener):
 		response.RespondError(w, http.StatusBadRequest, sentinelMessage(err))
 	case errors.Is(err, dbreplication.ErrPrimaryInUse),
 		errors.Is(err, dbreplication.ErrNodeOffline),
@@ -261,7 +370,9 @@ func (h *DBReplicationHandler) respondError(w http.ResponseWriter, op string, er
 		errors.Is(err, dbreplication.ErrNotSync),
 		errors.Is(err, dbreplication.ErrBusy),
 		errors.Is(err, dbreplication.ErrNotSwitchable),
-		errors.Is(err, dbreplication.ErrSwitched):
+		errors.Is(err, dbreplication.ErrSwitched),
+		errors.Is(err, dbreplication.ErrEndpointExists),
+		errors.Is(err, dbreplication.ErrGroupClosed):
 		response.RespondError(w, http.StatusConflict, sentinelMessage(err))
 	case errors.Is(err, dbreplication.ErrEncryptionUnavailable):
 		response.RespondError(w, http.StatusServiceUnavailable, dbreplication.ErrEncryptionUnavailable.Error())
@@ -277,7 +388,9 @@ func sentinelMessage(err error) string {
 		dbreplication.ErrInvalidMode, dbreplication.ErrInvalidWalKeepLimit, dbreplication.ErrInvalidContainer,
 		dbreplication.ErrSameNode, dbreplication.ErrPrimaryInUse, dbreplication.ErrNodeOffline,
 		dbreplication.ErrNodeWithoutVPN, dbreplication.ErrNotPromotable, dbreplication.ErrNotSync, dbreplication.ErrBusy,
-		dbreplication.ErrNotSwitchable, dbreplication.ErrSwitched,
+		dbreplication.ErrNotSwitchable, dbreplication.ErrSwitched, dbreplication.ErrInvalidNetworks,
+		dbreplication.ErrInvalidPublishPort, dbreplication.ErrEndpointNoListener, dbreplication.ErrEndpointExists,
+		dbreplication.ErrGroupClosed,
 	} {
 		if errors.Is(err, s) {
 			return s.Error()

@@ -281,29 +281,157 @@ func (r *DBReplicationRepository) Delete(id string) error {
 	return err
 }
 
-func (r *DBReplicationRepository) AddJob(jobID, groupID, kind string) error {
+func (r *DBReplicationRepository) AddJob(jobID, groupID, endpointID, kind string) error {
+	var endpoint any
+	if endpointID != "" {
+		endpoint = endpointID
+	}
 	_, err := r.db.ExecContext(context.Background(),
-		`INSERT INTO db_replication_jobs (job_id, group_id, kind) VALUES ($1, $2, $3)`, jobID, groupID, kind)
+		`INSERT INTO db_replication_jobs (job_id, group_id, endpoint_id, kind) VALUES ($1, $2, $3, $4)`,
+		jobID, groupID, endpoint, kind)
 	return err
 }
 
-func (r *DBReplicationRepository) FindJob(jobID string) (string, string, error) {
+func (r *DBReplicationRepository) FindJob(jobID string) (dbreplication.JobRef, error) {
 	if !isUUID(jobID) {
-		return "", "", dbreplication.ErrGroupNotFound
+		return dbreplication.JobRef{}, dbreplication.ErrGroupNotFound
 	}
 	var row struct {
-		GroupID string `db:"group_id"`
-		Kind    string `db:"kind"`
+		GroupID    string         `db:"group_id"`
+		Kind       string         `db:"kind"`
+		EndpointID sql.NullString `db:"endpoint_id"`
 	}
 	err := r.db.GetContext(context.Background(), &row,
-		`SELECT group_id, kind FROM db_replication_jobs WHERE job_id = $1`, jobID)
+		`SELECT group_id, kind, endpoint_id FROM db_replication_jobs WHERE job_id = $1`, jobID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", dbreplication.ErrGroupNotFound
+		return dbreplication.JobRef{}, dbreplication.ErrGroupNotFound
 	}
 	if err != nil {
-		return "", "", err
+		return dbreplication.JobRef{}, err
 	}
-	return row.GroupID, row.Kind, nil
+	return dbreplication.JobRef{GroupID: row.GroupID, Kind: row.Kind, EndpointID: row.EndpointID.String}, nil
+}
+
+const dbEndpointColumns = `id, group_id, node_id, alias, networks, publish_port, status, target, paused,
+	last_job_id, error, failed_job_id, created_at, updated_at`
+
+type dbEndpointRow struct {
+	dbreplication.Endpoint
+	Networks pq.StringArray `db:"networks"`
+}
+
+func (r dbEndpointRow) toDomain() *dbreplication.Endpoint {
+	e := r.Endpoint
+	e.Networks = []string(r.Networks)
+	if e.Networks == nil {
+		e.Networks = []string{}
+	}
+	return &e
+}
+
+func (r *DBReplicationRepository) CreateEndpoint(e *dbreplication.Endpoint) (*dbreplication.Endpoint, error) {
+	var row dbEndpointRow
+	err := r.db.GetContext(context.Background(), &row, `
+		INSERT INTO db_replication_endpoints (group_id, node_id, alias, networks, publish_port)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING `+dbEndpointColumns,
+		e.GroupID, e.NodeID, e.Alias, networksArray(e.Networks), e.PublishPort)
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+		return nil, dbreplication.ErrEndpointExists
+	}
+	if err != nil {
+		return nil, err
+	}
+	return row.toDomain(), nil
+}
+
+func (r *DBReplicationRepository) GetEndpoint(id string) (*dbreplication.Endpoint, error) {
+	if !isUUID(id) {
+		return nil, dbreplication.ErrEndpointNotFound
+	}
+	var row dbEndpointRow
+	err := r.db.GetContext(context.Background(), &row,
+		`SELECT `+dbEndpointColumns+` FROM db_replication_endpoints WHERE id = $1`, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, dbreplication.ErrEndpointNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return row.toDomain(), nil
+}
+
+func (r *DBReplicationRepository) ListEndpoints(groupID string) ([]*dbreplication.Endpoint, error) {
+	out := []*dbreplication.Endpoint{}
+	if !isUUID(groupID) {
+		return out, nil
+	}
+	var rows []dbEndpointRow
+	if err := r.db.SelectContext(context.Background(), &rows,
+		`SELECT `+dbEndpointColumns+` FROM db_replication_endpoints WHERE group_id = $1 ORDER BY created_at`, groupID); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out = append(out, row.toDomain())
+	}
+	return out, nil
+}
+
+func (r *DBReplicationRepository) UpdateEndpointSpec(id string, networks []string, publishPort *string) error {
+	if !isUUID(id) {
+		return dbreplication.ErrEndpointNotFound
+	}
+	_, err := r.db.ExecContext(context.Background(), `
+		UPDATE db_replication_endpoints SET networks = $2, publish_port = $3, updated_at = NOW() WHERE id = $1`,
+		id, networksArray(networks), publishPort)
+	return err
+}
+
+func (r *DBReplicationRepository) EndpointApplying(id, jobID string) error {
+	_, err := r.db.ExecContext(context.Background(), `
+		UPDATE db_replication_endpoints SET status = 'applying', last_job_id = $2, updated_at = NOW() WHERE id = $1`,
+		id, jobID)
+	return err
+}
+
+func (r *DBReplicationRepository) EndpointApplied(id, jobID string, target *string, paused bool) (bool, error) {
+	res, err := r.db.ExecContext(context.Background(), `
+		UPDATE db_replication_endpoints SET status = 'ready', target = $3, paused = $4, error = NULL,
+			failed_job_id = NULL, updated_at = NOW()
+		WHERE id = $1 AND last_job_id = $2`, id, jobID, target, paused)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (r *DBReplicationRepository) EndpointFailed(id, jobID, msg string) (bool, error) {
+	res, err := r.db.ExecContext(context.Background(), `
+		UPDATE db_replication_endpoints SET status = 'failed', error = $3, failed_job_id = $2, updated_at = NOW()
+		WHERE id = $1 AND last_job_id = $2`, id, jobID, msg)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// networksArray stores no networks as an empty array: the column is NOT NULL.
+func networksArray(n []string) pq.StringArray {
+	if n == nil {
+		return pq.StringArray{}
+	}
+	return pq.StringArray(n)
+}
+
+func (r *DBReplicationRepository) DeleteEndpoint(id string) error {
+	if !isUUID(id) {
+		return nil
+	}
+	_, err := r.db.ExecContext(context.Background(), `DELETE FROM db_replication_endpoints WHERE id = $1`, id)
+	return err
 }
 
 func nullString(s sql.NullString) *string {

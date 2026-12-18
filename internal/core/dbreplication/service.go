@@ -200,12 +200,18 @@ func (s *Service) Get(userID, id string) (*Group, error) {
 	if g.UserID != userID {
 		return nil, ErrGroupNotFound
 	}
+	s.withEndpoints(g)
 	return g, nil
 }
 
 // List returns the user's groups.
 func (s *Service) List(userID string) ([]*Group, error) {
-	return s.repo.ListByUser(userID)
+	groups, err := s.repo.ListByUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	s.withEndpoints(groups...)
+	return groups, nil
 }
 
 // Promote turns the replica into a standalone read-write database. The primary keeps running: stopping
@@ -258,6 +264,7 @@ func (s *Service) Delete(userID, id string, deleteVolume bool) (*Group, error) {
 	case g.Status == StatusProvisioning || g.Status == StatusRemoving || g.Status == StatusSwitching:
 		return nil, ErrBusy
 	case g.Status == StatusPromoted:
+		s.removeEndpoints(g)
 		if s.dispatcher.IsNodeConnected(g.PrimaryNodeID) {
 			_, _ = s.dispatch(g, g.PrimaryNodeID, cmdCleanup, jobCleanupPrimary,
 				map[string]any{"container": g.PrimaryContainer, "group_id": g.ID}, nil)
@@ -282,6 +289,9 @@ func (s *Service) Delete(userID, id string, deleteVolume bool) (*Group, error) {
 		return nil, ErrBusy
 	}
 	g = s.reload(g)
+	// The proxies go too, without waiting for them: a node that is offline removes its proxy when it
+	// reconnects, and the access points go with the group.
+	s.removeEndpoints(g)
 	if _, err := s.dispatch(g, g.PrimaryNodeID, cmdCleanup, jobRemovePrimary,
 		map[string]any{"container": g.PrimaryContainer, "group_id": g.ID}, nil); err != nil {
 		s.failRemoval(g, "")
@@ -301,7 +311,7 @@ func (s *Service) HandleJobResult(job *jobs.Job, succeeded bool, output string) 
 	if job == nil {
 		return
 	}
-	groupID, kind, err := s.repo.FindJob(job.ID)
+	ref, err := s.repo.FindJob(job.ID)
 	if errors.Is(err, ErrGroupNotFound) {
 		return
 	}
@@ -309,14 +319,17 @@ func (s *Service) HandleJobResult(job *jobs.Job, succeeded bool, output string) 
 		log.Printf("[ERROR] db replication: find job %s: %v", job.ID, err)
 		return
 	}
-	g, err := s.repo.GetByID(groupID)
+	kind := ref.Kind
+	g, err := s.repo.GetByID(ref.GroupID)
 	if err != nil {
 		if !errors.Is(err, ErrGroupNotFound) {
-			log.Printf("[ERROR] db replication: load group %s: %v", groupID, err)
+			log.Printf("[ERROR] db replication: load group %s: %v", ref.GroupID, err)
 		}
 		return
 	}
 	switch kind {
+	case jobEndpointApply, jobEndpointRemove:
+		s.endpointJobFinished(g, ref, job.ID, succeeded, output)
 	case jobInspect, jobCheck:
 		s.checkFinished(g, kind, job.ID, succeeded, output)
 	case jobPrepare:
@@ -512,7 +525,9 @@ func (s *Service) createFinished(g *Group, jobID string, succeeded bool, output 
 		}
 		return
 	}
-	s.announce(s.reload(g))
+	g = s.reload(g)
+	s.applyEndpoints(g)
+	s.announce(g)
 }
 
 // statusOutput is db.replication.status's output.
@@ -606,6 +621,8 @@ func (s *Service) promoteFinished(g *Group, jobID string, succeeded bool) {
 	if applied, err := s.repo.Transition(g.ID, runningStatuses, nil, Update{Status: &promoted, ClearError: true}); err != nil || !applied {
 		return
 	}
+	g = s.reload(g)
+	s.applyEndpoints(g)
 	// The old primary keeps a slot and a rule for a replica that no longer follows it.
 	if s.dispatcher.IsNodeConnected(g.PrimaryNodeID) {
 		_, _ = s.dispatch(g, g.PrimaryNodeID, cmdCleanup, jobCleanupPrimary,
@@ -662,6 +679,7 @@ func (s *Service) PollStatus() {
 		return
 	}
 	for _, g := range groups {
+		s.reconcileEndpoints(g)
 		for _, side := range []struct{ node, container, role, kind string }{
 			{g.ReplicaNodeID, g.ReplicaContainer, "replica", jobStatusReplica},
 			{g.PrimaryNodeID, g.PrimaryContainer, "primary", jobStatusPrimary},
@@ -712,6 +730,13 @@ func (s *Service) FailStale() (int, error) {
 // dispatch records a job for the group and sends it. Params named in secret are stored redacted with the
 // job and only reach the agent.
 func (s *Service) dispatch(g *Group, nodeID, command, kind string, params map[string]any, secret []string) (string, error) {
+	return s.dispatchJob(g, "", nodeID, command, kind, params, secret, nil)
+}
+
+// dispatchJob is dispatch for a job that may belong to an access point; recorded runs once the job is
+// recorded and before it is sent, so its result cannot arrive first.
+func (s *Service) dispatchJob(g *Group, endpointID, nodeID, command, kind string, params map[string]any,
+	secret []string, recorded func(jobID string) error) (string, error) {
 	sent, _ := json.Marshal(params)
 	stored := sent
 	if len(secret) > 0 {
@@ -728,8 +753,13 @@ func (s *Service) dispatch(g *Group, nodeID, command, kind string, params map[st
 	if err != nil {
 		return "", fmt.Errorf("create %s job: %w", command, err)
 	}
-	if err := s.repo.AddJob(j.ID, g.ID, kind); err != nil {
+	if err := s.repo.AddJob(j.ID, g.ID, endpointID, kind); err != nil {
 		return "", fmt.Errorf("record %s job: %w", command, err)
+	}
+	if recorded != nil {
+		if err := recorded(j.ID); err != nil {
+			return "", fmt.Errorf("record %s job: %w", command, err)
+		}
 	}
 	if err := s.dispatcher.DispatchJobWithParams(nodeID, j.ID, command, jobs.CommandTypeDefault, string(sent)); err != nil {
 		log.Printf("[db-replication] node %s not connected, %s job %s stays pending: %v", nodeID, command, j.ID, err)

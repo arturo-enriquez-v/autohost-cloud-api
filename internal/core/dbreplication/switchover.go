@@ -235,6 +235,8 @@ func (s *Service) switchPrepared(g *Group, jobID string, succeeded bool, output 
 		return
 	}
 	g = s.reload(g)
+	// The access points follow the new primary before the old one starts as its replica.
+	s.applyEndpoints(g)
 	s.announce(g)
 	password, err := s.box.Open(deref(g.PasswordSealed), g.ID)
 	if err != nil {

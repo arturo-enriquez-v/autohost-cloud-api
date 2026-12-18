@@ -58,6 +58,55 @@ func (f *fakeReplicator) Switch(userID, id string) (*dbreplication.Group, error)
 	return f.Get(userID, id)
 }
 
+// Access points of aliceGroup: one on her node and one on bob's node, which she cannot deploy on.
+const (
+	aliceEndpoint   = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	foreignEndpoint = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+)
+
+func (f *fakeReplicator) endpoints() map[string]*dbreplication.Endpoint {
+	return map[string]*dbreplication.Endpoint{
+		aliceEndpoint:   {ID: aliceEndpoint, GroupID: aliceGroup, NodeID: aliceTarget},
+		foreignEndpoint: {ID: foreignEndpoint, GroupID: aliceGroup, NodeID: bobNode},
+	}
+}
+
+func (f *fakeReplicator) CreateEndpoint(userID, groupID string, req dbreplication.EndpointRequest) (*dbreplication.Endpoint, error) {
+	if _, err := f.Get(userID, groupID); err != nil {
+		return nil, err
+	}
+	f.actions = append(f.actions, "create endpoint "+req.NodeID)
+	return &dbreplication.Endpoint{ID: "e-new", GroupID: groupID, NodeID: req.NodeID}, nil
+}
+
+func (f *fakeReplicator) GetEndpoint(userID, groupID, endpointID string) (*dbreplication.Group, *dbreplication.Endpoint, error) {
+	g, err := f.Get(userID, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	e, ok := f.endpoints()[endpointID]
+	if !ok || e.GroupID != groupID {
+		return nil, nil, dbreplication.ErrEndpointNotFound
+	}
+	return g, e, nil
+}
+
+func (f *fakeReplicator) UpdateEndpoint(userID, groupID, endpointID string, _ dbreplication.EndpointRequest) (*dbreplication.Endpoint, error) {
+	_, e, err := f.GetEndpoint(userID, groupID, endpointID)
+	if err == nil {
+		f.actions = append(f.actions, "update endpoint "+endpointID)
+	}
+	return e, err
+}
+
+func (f *fakeReplicator) DeleteEndpoint(userID, groupID, endpointID string) error {
+	_, _, err := f.GetEndpoint(userID, groupID, endpointID)
+	if err == nil {
+		f.actions = append(f.actions, "delete endpoint "+endpointID)
+	}
+	return err
+}
+
 func (f *fakeReplicator) Delete(userID, id string, deleteVolume bool) (*dbreplication.Group, error) {
 	action := "delete " + id
 	if deleteVolume {
@@ -202,5 +251,49 @@ func TestListDBReplicationGroups_OnlyOwnAndVisible(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != aliceGroup {
 		t.Fatalf("got %+v, want only %s", got, aliceGroup)
+	}
+}
+
+func endpointBody(node string) string {
+	b, _ := json.Marshal(map[string]any{"node_id": node, "networks": []string{"app-net"}})
+	return string(b)
+}
+
+func TestDBReplicationEndpoints_Authorization(t *testing.T) {
+	groupPath := "/v1/db-replication/groups/" + aliceGroup + "/endpoints"
+	cases := []struct {
+		name, user, method, path, body string
+		want                           int
+	}{
+		{"owner adds one on her node", "alice", http.MethodPost, groupPath, endpointBody(aliceTarget), http.StatusAccepted},
+		// The node comes from the body: the user must be able to deploy there.
+		{"on another user's node", "alice", http.MethodPost, groupPath, endpointBody(bobNode), http.StatusForbidden},
+		{"on a node that does not exist", "alice", http.MethodPost, groupPath, endpointBody(missingNode), http.StatusForbidden},
+		{"invalid node", "alice", http.MethodPost, groupPath, endpointBody("x"), http.StatusBadRequest},
+		{"malformed body", "alice", http.MethodPost, groupPath, "{", http.StatusBadRequest},
+		// Deploying on the cluster's nodes does not give someone else's cluster.
+		{"another user's cluster", "carol", http.MethodPost, groupPath, endpointBody(aliceTarget), http.StatusNotFound},
+		{"bob on alice's cluster", "bob", http.MethodPost, groupPath, endpointBody(bobNode), http.StatusNotFound},
+		{"owner changes hers", "alice", http.MethodPatch, groupPath + "/" + aliceEndpoint, endpointBody(""), http.StatusAccepted},
+		{"owner deletes hers", "alice", http.MethodDelete, groupPath + "/" + aliceEndpoint, "", http.StatusNoContent},
+		// An access point on a node the owner cannot deploy on is out of her reach.
+		{"change one on a node out of reach", "alice", http.MethodPatch, groupPath + "/" + foreignEndpoint, endpointBody(""), http.StatusForbidden},
+		{"delete one on a node out of reach", "alice", http.MethodDelete, groupPath + "/" + foreignEndpoint, "", http.StatusForbidden},
+		{"delete through another user's cluster", "bob", http.MethodDelete, groupPath + "/" + aliceEndpoint, "", http.StatusNotFound},
+		{"unknown access point", "alice", http.MethodDelete, groupPath + "/ffffffff-ffff-4fff-8fff-ffffffffffff", "", http.StatusNotFound},
+		{"access point through another cluster", "bob", http.MethodDelete,
+			"/v1/db-replication/groups/" + bobGroup + "/endpoints/" + aliceEndpoint, "", http.StatusNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newReplicationRouter(t)
+			rec := doMigrationRequest(t, r, tc.user, tc.method, tc.path, tc.body)
+			if rec.Code != tc.want {
+				t.Fatalf("status %d, want %d (%s)", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want >= 400 && len(f.actions) > 0 {
+				t.Fatalf("a denied request acted: %v", f.actions)
+			}
+		})
 	}
 }

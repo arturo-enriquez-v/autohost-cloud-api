@@ -25,18 +25,21 @@ const (
 	replicaNode = "22222222-2222-4222-8222-222222222222"
 	primaryVPN  = "100.64.0.1"
 	replicaVPN  = "100.64.0.2"
+	appNode     = "33333333-3333-4333-8333-333333333333"
+	appVPN      = "100.64.0.3"
 )
 
 // memRepo keeps groups in memory with the same guards as the Postgres repository.
 type memRepo struct {
-	groups  map[string]*Group
-	jobs    map[string][2]string // job -> group, kind
-	nextID  int
-	deleted []string
+	groups    map[string]*Group
+	jobs      map[string]JobRef
+	endpoints map[string]*Endpoint
+	nextID    int
+	deleted   []string
 }
 
 func newMemRepo() *memRepo {
-	return &memRepo{groups: map[string]*Group{}, jobs: map[string][2]string{}}
+	return &memRepo{groups: map[string]*Group{}, jobs: map[string]JobRef{}, endpoints: map[string]*Endpoint{}}
 }
 
 func (m *memRepo) Create(g *Group) (*Group, error) {
@@ -187,21 +190,105 @@ func (m *memRepo) CountRemoval(id string) (int, error) {
 
 func (m *memRepo) Delete(id string) error {
 	delete(m.groups, id)
+	for eid, e := range m.endpoints {
+		if e.GroupID == id {
+			delete(m.endpoints, eid)
+		}
+	}
 	m.deleted = append(m.deleted, id)
 	return nil
 }
 
-func (m *memRepo) AddJob(jobID, groupID, kind string) error {
-	m.jobs[jobID] = [2]string{groupID, kind}
+func (m *memRepo) AddJob(jobID, groupID, endpointID, kind string) error {
+	m.jobs[jobID] = JobRef{GroupID: groupID, Kind: kind, EndpointID: endpointID}
 	return nil
 }
 
-func (m *memRepo) FindJob(jobID string) (string, string, error) {
+func (m *memRepo) FindJob(jobID string) (JobRef, error) {
 	j, ok := m.jobs[jobID]
 	if !ok {
-		return "", "", ErrGroupNotFound
+		return JobRef{}, ErrGroupNotFound
 	}
-	return j[0], j[1], nil
+	if _, ok := m.groups[j.GroupID]; !ok {
+		return JobRef{}, ErrGroupNotFound
+	}
+	if j.EndpointID != "" {
+		if _, ok := m.endpoints[j.EndpointID]; !ok {
+			return JobRef{}, ErrGroupNotFound // the job row goes with its access point
+		}
+	}
+	return j, nil
+}
+
+func (m *memRepo) CreateEndpoint(e *Endpoint) (*Endpoint, error) {
+	for _, o := range m.endpoints {
+		if o.GroupID == e.GroupID && o.NodeID == e.NodeID {
+			return nil, ErrEndpointExists
+		}
+	}
+	m.nextID++
+	c := *e
+	c.ID = fmt.Sprintf("00000000-0000-4000-9000-%012d", m.nextID)
+	c.Status = EndpointApplying
+	m.endpoints[c.ID] = &c
+	return m.GetEndpoint(c.ID)
+}
+
+func (m *memRepo) GetEndpoint(id string) (*Endpoint, error) {
+	e, ok := m.endpoints[id]
+	if !ok {
+		return nil, ErrEndpointNotFound
+	}
+	c := *e
+	c.Networks = slices.Clone(e.Networks)
+	return &c, nil
+}
+
+func (m *memRepo) ListEndpoints(groupID string) ([]*Endpoint, error) {
+	out := []*Endpoint{}
+	for id, e := range m.endpoints {
+		if e.GroupID == groupID {
+			c, _ := m.GetEndpoint(id)
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(a, b *Endpoint) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+func (m *memRepo) UpdateEndpointSpec(id string, networks []string, publishPort *string) error {
+	e := m.endpoints[id]
+	e.Networks, e.PublishPort = networks, publishPort
+	return nil
+}
+
+func (m *memRepo) EndpointApplying(id, jobID string) error {
+	e := m.endpoints[id]
+	e.Status, e.LastJobID = EndpointApplying, &jobID
+	return nil
+}
+
+func (m *memRepo) EndpointApplied(id, jobID string, target *string, paused bool) (bool, error) {
+	e, ok := m.endpoints[id]
+	if !ok || e.LastJobID == nil || *e.LastJobID != jobID {
+		return false, nil
+	}
+	e.Status, e.Target, e.Paused, e.Error = EndpointReady, target, paused, nil
+	return true, nil
+}
+
+func (m *memRepo) EndpointFailed(id, jobID, msg string) (bool, error) {
+	e, ok := m.endpoints[id]
+	if !ok || e.LastJobID == nil || *e.LastJobID != jobID {
+		return false, nil
+	}
+	e.Status, e.Error, e.FailedJobID = EndpointFailed, &msg, &jobID
+	return true, nil
+}
+
+func (m *memRepo) DeleteEndpoint(id string) error {
+	delete(m.endpoints, id)
+	return nil
 }
 
 // sentJob is a job as stored (jobs table) and as sent to the agent.
@@ -288,7 +375,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	h := &harness{t: t, repo: newMemRepo(), agents: &fakeAgents{offline: map[string]bool{}}}
-	h.svc = NewService(h.repo, h.agents, h.agents, fakeNodes{primaryNode: primaryVPN, replicaNode: replicaVPN}, fakeBox{})
+	h.svc = NewService(h.repo, h.agents, h.agents, fakeNodes{primaryNode: primaryVPN, replicaNode: replicaVPN, appNode: appVPN}, fakeBox{})
 	h.svc.SetPublisher(func(g *Group) { h.events = append(h.events, g.Status) })
 	return h
 }
@@ -340,7 +427,18 @@ func goodCheck() map[string]any {
 // provision creates a group and takes it through every step to streaming.
 func (h *harness) provision(mode Mode) *Group {
 	h.t.Helper()
-	g, err := h.svc.Create(CreateRequest{UserID: "alice", PrimaryNodeID: primaryNode, Container: "postgres", ReplicaNodeID: replicaNode, Mode: mode})
+	return h.provisionWith(mode, "postgres")
+}
+
+// provisionContainer sets up an asynchronous group of another container on the same nodes.
+func (h *harness) provisionContainer(container string) *Group {
+	h.t.Helper()
+	return h.provisionWith(ModeAsync, container)
+}
+
+func (h *harness) provisionWith(mode Mode, container string) *Group {
+	h.t.Helper()
+	g, err := h.svc.Create(CreateRequest{UserID: "alice", PrimaryNodeID: primaryNode, Container: container, ReplicaNodeID: replicaNode, Mode: mode})
 	if err != nil {
 		h.t.Fatalf("create: %v", err)
 	}

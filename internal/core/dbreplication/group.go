@@ -114,6 +114,8 @@ type Group struct {
 	LastCheckedAt *time.Time `db:"last_checked_at" json:"last_checked_at,omitempty"`
 	RemovalDone   int        `db:"removal_done"    json:"-"`
 
+	// Endpoints are the group's access points; Get and List fill them.
+	Endpoints []*Endpoint `db:"-" json:"endpoints,omitempty"`
 	// Warnings are what the replica does not carry or keep the same.
 	Warnings []string `db:"-" json:"warnings"`
 	// Error says what failed; FailedJobID is the job whose error has the node's reason.
@@ -173,6 +175,9 @@ const (
 	jobSwitchPrepare = "switch_prepare"
 	jobSwitchFollow  = "switch_follow"
 	jobSwitchRestart = "switch_restart"
+
+	jobEndpointApply  = "endpoint_apply"
+	jobEndpointRemove = "endpoint_remove"
 )
 
 // Repository stores groups. Every query a user triggers filters by the owner.
@@ -194,7 +199,9 @@ type Repository interface {
 	// CountRemoval adds a finished removal step and returns how many are done.
 	CountRemoval(id string) (int, error)
 	Delete(id string) error
-	AddJob(jobID, groupID, kind string) error
-	// FindJob returns the group and kind of a job, or ErrGroupNotFound.
-	FindJob(jobID string) (groupID, kind string, err error)
+	// AddJob records a job of a group (and of one of its access points, when endpointID is not empty).
+	AddJob(jobID, groupID, endpointID, kind string) error
+	// FindJob returns what a job belongs to, or ErrGroupNotFound.
+	FindJob(jobID string) (JobRef, error)
+	EndpointRepository
 }

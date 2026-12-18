@@ -4296,6 +4296,124 @@ paths:
               example:
                 error: "the server cannot store the replication password: set SECRETS_ENCRYPTION_KEY"
 
+  /v1/db-replication/groups/{groupId}/endpoints:
+    parameters:
+      - $ref: "#/components/parameters/DBReplicationGroupIDPath"
+    post:
+      operationId: createDBReplicationEndpoint
+      tags: [Database replication]
+      summary: Add an access point
+      description: |
+        Requires `containers:read` on the cluster's nodes and `containers:deploy` on the access point's node.
+        Runs a proxy on that node (`autohost-dbproxy-<group>`) that forwards to the cluster's current
+        primary, and follows it when the roles are switched or the replica is promoted. Apps connect to
+        `alias` on `networks` (user-defined Docker networks of the node), or to the node's VPN address on
+        `publish_port`. The proxy only passes TCP: clients still log in with their PostgreSQL user. The
+        access point starts `applying` and becomes `ready` when the node reports. One per cluster and node.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDBReplicationEndpointRequest"
+      responses:
+        "202":
+          description: Access point added; the proxy is being set up on the node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBReplicationEndpoint"
+        "400":
+          description: Invalid node, alias, networks or port, or nothing to listen on.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "an access point needs a network or a published port"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/DBReplicationGroupNotFound"
+        "409":
+          description: The cluster already has an access point on that node, is failed or being removed, or
+            the node is offline or has no VPN address to publish on.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "this cluster already has an access point on that node"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/db-replication/groups/{groupId}/endpoints/{endpointId}:
+    parameters:
+      - $ref: "#/components/parameters/DBReplicationGroupIDPath"
+      - $ref: "#/components/parameters/DBReplicationEndpointIDPath"
+    patch:
+      operationId: updateDBReplicationEndpoint
+      tags: [Database replication]
+      summary: Change an access point
+      description: Requires `containers:read` on the cluster's nodes and `containers:deploy` on the access
+        point's node. Replaces its networks and published port and applies them on the node.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateDBReplicationEndpointRequest"
+      responses:
+        "202":
+          description: Change sent to the node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DBReplicationEndpoint"
+        "400":
+          description: Invalid networks or port, or nothing to listen on.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "networks must be the node's user-defined Docker networks, at most 16"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/DBReplicationEndpointNotFound"
+        "409":
+          description: The node is offline or has no VPN address to publish on.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "both nodes must be online"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteDBReplicationEndpoint
+      tags: [Database replication]
+      summary: Remove an access point
+      description: Requires `containers:read` on the cluster's nodes and `containers:deploy` on the access
+        point's node. The proxy is removed from the node now, or when it reconnects.
+      responses:
+        "204":
+          description: Access point removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/DBReplicationEndpointNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /v1/db-replication/groups/{groupId}/async:
     parameters:
       - $ref: "#/components/parameters/DBReplicationGroupIDPath"
@@ -8489,6 +8607,14 @@ components:
       schema:
         type: string
         format: uuid
+    DBReplicationEndpointIDPath:
+      name: endpointId
+      in: path
+      required: true
+      description: Access point ID.
+      schema:
+        type: string
+        format: uuid
     VMIDPath:
       name: vmId
       in: path
@@ -8757,6 +8883,14 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: "replication group not found"
+    DBReplicationEndpointNotFound:
+      description: The caller has no replication group with this ID, or the group has no such access point.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "access point not found"
     VMNotFound:
       description: No VM with this ID.
       content:
@@ -10364,6 +10498,87 @@ components:
         finished_at:
           type: string
           format: date-time
+    CreateDBReplicationEndpointRequest:
+      type: object
+      required: [node_id]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+          description: Node the proxy runs on.
+        alias:
+          type: string
+          description: Name apps use on the networks. Defaults to the original container's name with `-proxy`.
+          example: labdb-proxy
+        networks:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+          description: User-defined Docker networks of the node to join (not `bridge`, `host`, `none` or a
+            cluster's `autohost-dbnet-*`). List them with the `docker.networks.list` job.
+          example: [nextcloud_default]
+        publish_port:
+          type: string
+          description: Also publish the proxy on this port of the node's VPN address. A network or a port is
+            needed.
+          example: "5432"
+    UpdateDBReplicationEndpointRequest:
+      type: object
+      properties:
+        networks:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+          description: Replaces the networks the proxy is on.
+        publish_port:
+          type: string
+          description: Replaces the published port; empty stops publishing.
+    DBReplicationEndpoint:
+      type: object
+      required: [id, group_id, node_id, alias, networks, status, paused, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        group_id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+          format: uuid
+        alias:
+          type: string
+        networks:
+          type: array
+          items:
+            type: string
+        publish_port:
+          type: string
+        status:
+          type: string
+          enum: [applying, ready, failed]
+          description: "`ready` when the node applied the latest change."
+        target:
+          type: string
+          description: Address the proxy forwards to, as the node last applied it.
+          example: "100.64.0.9:32769"
+        paused:
+          type: boolean
+          description: The proxy refuses connections because the cluster has no primary to send them to (for
+            example a promoted replica that is not published).
+        error:
+          type: string
+        failed_job_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
     CreateDBReplicationGroupRequest:
       type: object
       required: [node_id, container, replica_node_id]
@@ -10480,6 +10695,11 @@ components:
             type: string
           description: What the replica does not carry or keep the same (other volumes of the primary), and
             changes the API made on its own (a `sync` group switched to `async`).
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/DBReplicationEndpoint"
+          description: The cluster's access points (in `GET` responses).
         error:
           type: string
           description: What failed, by step.
