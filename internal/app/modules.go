@@ -150,7 +150,7 @@ var ServiceModule = fx.Provide(
 		svc := dbreplication.NewService(repo, jobService, grpc, nodes, box)
 		svc.SetPublisher(func(g *dbreplication.Group) {
 			data := map[string]any{"group_id": g.ID, "status": string(g.Status), "step": g.Step}
-			for _, nodeID := range []string{g.PrimaryNodeID, g.ReplicaNodeID} {
+			for _, nodeID := range g.NodeIDs() {
 				bus.Publish(events.Event{Type: events.TypeDBReplicationUpdated, NodeID: nodeID, Data: data})
 			}
 		})

@@ -298,6 +298,21 @@ func (s *Service) reloadEndpoint(e *Endpoint) *Endpoint {
 	return e
 }
 
+// NodeIDs lists the nodes with a container of the group, once each: the primary, the replica and the
+// access points' nodes.
+func (g *Group) NodeIDs() []string {
+	ids := []string{g.PrimaryNodeID}
+	if g.ReplicaNodeID != g.PrimaryNodeID {
+		ids = append(ids, g.ReplicaNodeID)
+	}
+	for _, e := range g.Endpoints {
+		if !slices.Contains(ids, e.NodeID) {
+			ids = append(ids, e.NodeID)
+		}
+	}
+	return ids
+}
+
 // withEndpoints fills the access points of groups.
 func (s *Service) withEndpoints(groups ...*Group) {
 	for _, g := range groups {

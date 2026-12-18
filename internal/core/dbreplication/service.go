@@ -808,9 +808,16 @@ func (s *Service) reload(g *Group) *Group {
 }
 
 func (s *Service) announce(g *Group) {
-	if s.publish != nil && g != nil {
-		s.publish(g)
+	if s.publish == nil || g == nil {
+		return
 	}
+	// The access points' nodes hear about the group too: a copy keeps the caller's group as it was.
+	if g.Endpoints == nil {
+		c := *g
+		s.withEndpoints(&c)
+		g = &c
+	}
+	s.publish(g)
 }
 
 // slotName mirrors the agent's replicationSlot.

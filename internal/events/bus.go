@@ -31,7 +31,8 @@ const (
 	// TypeAppMigrationUpdated: an app migration from or to the node changed step (data: migration_id,
 	// app_name, status). Sent to users with containers:read.
 	TypeAppMigrationUpdated = "app_migration.updated"
-	// TypeDBReplicationUpdated: a database replication group with its primary or replica on the node changed
+	// TypeDBReplicationUpdated: a database replication group with its primary, replica or an access point on
+	// the node changed
 	// (data: group_id, status, step). Sent to users with containers:read.
 	TypeDBReplicationUpdated = "db_replication.updated"
 )

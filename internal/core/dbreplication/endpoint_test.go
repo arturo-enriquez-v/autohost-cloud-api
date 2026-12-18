@@ -220,3 +220,25 @@ func TestEndpoint_PollReappliesOnConnectedNodes(t *testing.T) {
 		t.Fatal("the poll queued an apply for an offline node")
 	}
 }
+
+func TestEndpoint_AnnouncedToItsNode(t *testing.T) {
+	h := newHarness(t)
+	g := h.provision(ModeAsync)
+	e := h.endpoint(g)
+	var nodes [][]string
+	h.svc.SetPublisher(func(g *Group) { nodes = append(nodes, g.NodeIDs()) })
+	h.reportJob(h.applies(appNode)[0], true, map[string]any{"target": primaryVPN + ":5432", "paused": false})
+	if len(nodes) != 1 || !slices.Equal(nodes[0], []string{primaryNode, replicaNode, appNode}) {
+		t.Fatalf("announced to %v", nodes)
+	}
+	if got, _ := h.repo.GetEndpoint(e.ID); got.Status != EndpointReady {
+		t.Fatalf("access point %+v", got)
+	}
+}
+
+func TestGroupNodeIDs_OncePerNode(t *testing.T) {
+	g := &Group{PrimaryNodeID: "a", ReplicaNodeID: "b", Endpoints: []*Endpoint{{NodeID: "b"}, {NodeID: "c"}, {NodeID: "c"}}}
+	if got := g.NodeIDs(); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("NodeIDs = %v", got)
+	}
+}
