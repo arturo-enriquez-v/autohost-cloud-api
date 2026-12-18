@@ -574,6 +574,22 @@ func TestStatus_BrokenSyncGroupGoesAsync(t *testing.T) {
 	}
 }
 
+func TestStatus_PrimaryCheckCarriesTheRelay(t *testing.T) {
+	h := newHarness(t)
+	g := h.provision(ModeAsync) // provision's prepare reports a relay on port 5432
+	h.svc.PollStatus()
+	n := len(h.agents.jobs)
+	var replicaParams, primaryParams map[string]any
+	_ = json.Unmarshal([]byte(h.agents.jobs[n-2].sent), &replicaParams)
+	_ = json.Unmarshal([]byte(h.agents.jobs[n-1].sent), &primaryParams)
+	if primaryParams["relay_listen_ip"] != primaryVPN || primaryParams["relay_port"] != "5432" || primaryParams["group_id"] != g.ID {
+		t.Fatalf("primary status params %v", primaryParams)
+	}
+	if _, ok := replicaParams["relay_port"]; ok {
+		t.Fatalf("replica status params %v", replicaParams)
+	}
+}
+
 func TestStatus_OfflineNodeCountsAsBadCheck(t *testing.T) {
 	h := newHarness(t)
 	g := h.provision(ModeAsync)

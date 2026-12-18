@@ -516,6 +516,7 @@ func (s *Service) createFinished(g *Group, jobID string, succeeded bool, output 
 // statusOutput is db.replication.status's output.
 type statusOutput struct {
 	Running           bool    `json:"running"`
+	RelayRestored     bool    `json:"relay_restored"`
 	ReplicaConnected  bool    `json:"replica_connected"`
 	ReplayLagSeconds  float64 `json:"replay_lag_seconds"`
 	SlotExists        bool    `json:"slot_exists"`
@@ -544,6 +545,9 @@ func (s *Service) statusFinished(g *Group, kind string, succeeded bool, output s
 	var primary, replica statusOutput
 	if primaryRaw != nil {
 		_ = json.Unmarshal([]byte(*primaryRaw), &primary)
+	}
+	if primary.RelayRestored {
+		log.Printf("[db-replication] group %s: the primary's node brought the relay back", g.ID)
 	}
 	replicaKnown := replicaRaw != nil
 	if replicaKnown {
@@ -661,6 +665,10 @@ func (s *Service) PollStatus() {
 			{g.PrimaryNodeID, g.PrimaryContainer, "primary", jobStatusPrimary},
 		} {
 			params := map[string]any{"container": side.container, "group_id": g.ID, "role": side.role}
+			// The primary's node brings the relay back on the same address if it was removed.
+			if side.role == "primary" && deref(g.Relay) != "" && deref(g.PrimaryHost) != "" && deref(g.PrimaryPort) != "" {
+				params["relay_listen_ip"], params["relay_port"] = *g.PrimaryHost, *g.PrimaryPort
+			}
 			if !s.dispatcher.IsNodeConnected(side.node) {
 				// Unreachable counts as a bad check, without leaving a pending job behind.
 				s.statusFinished(g, side.kind, false, "")
