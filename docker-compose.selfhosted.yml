@@ -56,6 +56,8 @@ services:
       CONNECTORS_ALLOW_PRIVATE_NETWORKS: ${CONNECTORS_ALLOW_PRIVATE_NETWORKS:-false}
       # MCP endpoint (/mcp) for AI assistants; authenticated with personal API tokens
       MCP_ENABLED: ${MCP_ENABLED:-true}
+      # Experimental features (comma-separated, or "all"): clusters = Docker Swarm and database clusters
+      EXPERIMENTAL_FEATURES: ${EXPERIMENTAL_FEATURES:-}
       # Built-in assistant: OpenAI-compatible API (e.g. Ollama http://<node>:11434/v1), until set in the panel
       ASSISTANT_BASE_URL: ${ASSISTANT_BASE_URL:-}
       ASSISTANT_MODEL: ${ASSISTANT_MODEL:-}

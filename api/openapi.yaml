@@ -156,6 +156,9 @@ tags:
       Docker Swarm clusters across nodes, connected over the VPN. Only the cluster owner (or an admin)
       can see and manage a cluster; adding a node requires `node:update` on it, since the cluster can then
       schedule workloads there.
+
+      **Experimental**: only offered when the server's `EXPERIMENTAL_FEATURES` includes `clusters` (see
+      `GET /v1/features`); otherwise every route answers 404.
   - name: Folder shares
     description: |
       Password-protected links to a folder in a node's shared folder, Google Drive style. Owners manage
@@ -228,9 +231,14 @@ tags:
       the replica node (`copying`); then the API asks both nodes for the replication status every two minutes
       and the group is `streaming`, `lagging` or `broken`. A replica can be promoted to a read-write database
       of its own; failover and failback are not automatic yet. Changes are announced with the
-      `db_replication.updated` event to both nodes.
+      `db_replication.updated` event to both nodes and to the nodes of its access points.
+
+      **Experimental**: only offered when the server's `EXPERIMENTAL_FEATURES` includes `clusters` (see
+      `GET /v1/features`); otherwise every route answers 404.
   - name: Usage
     description: Resource usage counters of the current user.
+  - name: Server
+    description: What this server offers, for clients to adapt to it.
   - name: Alerts
     description: |
       Threshold alerts per node (CPU, RAM, disk, offline), sent to Telegram, and the history of fired
@@ -771,6 +779,28 @@ paths:
               example:
                 error: server_error
                 error_description: could not revoke the token
+
+  /v1/features:
+    get:
+      tags: [Server]
+      operationId: getServerFeatures
+      summary: List the experimental features of this server
+      description: |
+        Any signed-in user. Experimental features are off unless the operator enables them with
+        `EXPERIMENTAL_FEATURES` (a comma-separated list of keys, or `all`); while off, their routes answer
+        404 and they are not offered over MCP.
+      responses:
+        "200":
+          description: Every experimental feature and whether it is enabled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerFeatures"
+              example:
+                experimental:
+                  clusters: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /v1/auth/setup-status:
     get:
@@ -10498,6 +10528,16 @@ components:
         finished_at:
           type: string
           format: date-time
+    ServerFeatures:
+      type: object
+      required: [experimental]
+      properties:
+        experimental:
+          type: object
+          description: "Experimental feature keys and whether each is enabled. `clusters`: Docker Swarm and
+            database clusters."
+          additionalProperties:
+            type: boolean
     CreateDBReplicationEndpointRequest:
       type: object
       required: [node_id]

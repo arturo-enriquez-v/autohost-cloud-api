@@ -121,3 +121,30 @@ func TestSchemaInlinesRefs(t *testing.T) {
 		t.Fatalf("path-level parameter not merged: %+v", s.Parameters)
 	}
 }
+
+// Experimental features that are off are not offered over MCP.
+func TestExperimentalOperationsFollowTheSwitch(t *testing.T) {
+	find := func(idx *Index, path string) *Operation {
+		for _, op := range idx.Operations() {
+			if op.Method == "GET" && op.Path == path {
+				return op
+			}
+		}
+		t.Fatalf("GET %s not in spec", path)
+		return nil
+	}
+	t.Setenv("EXPERIMENTAL_FEATURES", "")
+	off := loadSpec(t)
+	for _, p := range []string{"/v1/clusters", "/v1/db-replication/groups"} {
+		if op := find(off, p); !strings.Contains(op.Blocked, "experimental feature clusters") {
+			t.Errorf("GET %s with clusters off: blocked = %q", p, op.Blocked)
+		}
+	}
+	if op := find(off, "/v1/features"); op.Blocked != "" {
+		t.Errorf("GET /v1/features blocked: %s", op.Blocked)
+	}
+	t.Setenv("EXPERIMENTAL_FEATURES", "clusters")
+	if op := find(loadSpec(t), "/v1/db-replication/groups"); op.Blocked != "" {
+		t.Errorf("GET /v1/db-replication/groups with clusters on: blocked = %q", op.Blocked)
+	}
+}

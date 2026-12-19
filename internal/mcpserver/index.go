@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/arturo/autohost-cloud-api/internal/platform/experimental"
 )
 
 // Effects of an operation, from its method.
@@ -176,6 +178,9 @@ func (idx *Index) blockedReason(op *Operation, security any) string {
 		if op.Path == b.prefix || strings.HasPrefix(op.Path, strings.TrimSuffix(b.prefix, "/")+"/") {
 			return b.reason
 		}
+	}
+	if key := experimental.DisabledFor(op.Path); key != "" {
+		return "the experimental feature " + key + " is not enabled on this server (EXPERIMENTAL_FEATURES)"
 	}
 	if strings.HasSuffix(op.Path, "/terminal/ticket") {
 		return "terminal tickets open a browser WebSocket; they are not useful over MCP"

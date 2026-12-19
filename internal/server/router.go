@@ -20,6 +20,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/handler"
 	handlerMiddleware "github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/arturo/autohost-cloud-api/internal/mcpserver"
+	"github.com/arturo/autohost-cloud-api/internal/platform/experimental"
 )
 
 type RouterParams struct {
@@ -227,6 +228,7 @@ func NewRouter(p RouterParams) *chi.Mux {
 
 	r.Route("/v1", func(r chi.Router) {
 		r.Mount("/auth", p.AuthHandler.Routes())
+		r.Mount("/features", handler.NewFeaturesHandler().Routes())
 		if p.APITokenHandler != nil {
 			r.Mount("/api-tokens", p.APITokenHandler.Routes())
 		}
@@ -276,7 +278,8 @@ func NewRouter(p RouterParams) *chi.Mux {
 		r.Mount("/vpn", p.VPNHandler.Routes(nodeAuthMiddleware))
 		r.Mount("/backups", p.BackupHandler.Routes(nodeAuthMiddleware))
 		r.Mount("/log-diagnostics", p.LogDiagnosticHandler.Routes())
-		r.Mount("/clusters", p.ClusterHandler.Routes())
+		// Experimental: 404 unless EXPERIMENTAL_FEATURES enables them.
+		r.With(handlerMiddleware.RequireFeature(experimental.Clusters)).Mount("/clusters", p.ClusterHandler.Routes())
 		r.Mount("/notifications", p.NotificationHandler.Routes())
 		if p.EventsHandler != nil {
 			r.Mount("/events", p.EventsHandler.Routes())
@@ -285,7 +288,8 @@ func NewRouter(p RouterParams) *chi.Mux {
 		r.Mount("/vms", p.VMHandler.VMRoutes())
 		r.Mount("/nodes/{nodeId}/vms", p.VMHandler.NodeScopedVMRoutes())
 		r.Mount("/nodes/{nodeId}/migrations", p.AppMigrationHandler.NodeScopedRoutes())
-		r.Mount("/db-replication/groups", p.DBReplicationHandler.Routes())
+		r.With(handlerMiddleware.RequireFeature(experimental.Clusters)).
+			Mount("/db-replication/groups", p.DBReplicationHandler.Routes())
 		// Agent → POST /v1/agent/network-stats
 		r.Mount("/agent/network-stats", p.NodeNetworkHandler.Routes(nodeAuthMiddleware))
 		// Frontend → GET /v1/node-network/{nodeId}

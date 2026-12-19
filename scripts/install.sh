@@ -352,6 +352,8 @@ POSTGRES_DB=autohost
 JWT_SECRET=${jwt_secret}
 
 ALLOW_REGISTRATION=false
+# Experimental features (comma-separated, or "all"): clusters = Docker Swarm and database clusters
+EXPERIMENTAL_FEATURES=
 AUTO_ENROLL_LOCAL_NODE=true
 
 # Master Node Identity & Tailscale VPN
@@ -456,6 +458,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-autohost}:${POSTGRES_PASSWORD:-autohost_secret}@postgres:5432/${POSTGRES_DB:-autohost}?sslmode=disable
       JWT_SECRET: ${JWT_SECRET:-change_me_in_production_autohost_selfhosted_secret_32b}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      EXPERIMENTAL_FEATURES: ${EXPERIMENTAL_FEATURES:-}
       AUTO_ENROLL_LOCAL_NODE: ${AUTO_ENROLL_LOCAL_NODE:-true}
       LOCAL_NODE_HOSTNAME: ${LOCAL_NODE_HOSTNAME:-}
       LOCAL_NODE_IP: ${LOCAL_NODE_IP:-}
