@@ -13,15 +13,37 @@ var (
 	ErrNotFound            = ErrTelegramBotNotFound
 )
 
-// TelegramBot stores a saved Telegram Bot configuration for sending notifications.
+// TelegramBot stores a saved Telegram Bot configuration for sending notifications. The token controls
+// the bot, so it is never serialized: clients get BotTokenHint (see WithTokenHint).
 type TelegramBot struct {
-	ID        string    `db:"id"         json:"id"`
-	UserID    string    `db:"user_id"    json:"user_id"`
-	Name      string    `db:"name"       json:"name"`
-	BotToken  string    `db:"bot_token"  json:"bot_token"`
-	ChatID    string    `db:"chat_id"    json:"chat_id"`
-	CreatedAt time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt time.Time `db:"updated_at" json:"updated_at"`
+	ID           string    `db:"id"         json:"id"`
+	UserID       string    `db:"user_id"    json:"user_id"`
+	Name         string    `db:"name"       json:"name"`
+	BotToken     string    `db:"bot_token"  json:"-"`
+	BotTokenHint string    `db:"-"          json:"bot_token_hint"`
+	ChatID       string    `db:"chat_id"    json:"chat_id"`
+	CreatedAt    time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt    time.Time `db:"updated_at" json:"updated_at"`
+}
+
+// WithTokenHint fills BotTokenHint so the client can tell which token is saved.
+func (b *TelegramBot) WithTokenHint() *TelegramBot {
+	if b != nil {
+		b.BotTokenHint = TokenHint(b.BotToken)
+	}
+	return b
+}
+
+// TokenHint shows the end of a secret ("…AbCd"), or "" when there is none.
+func TokenHint(secret string) string {
+	const shown = 4
+	if len(secret) <= shown*2 {
+		if secret == "" {
+			return ""
+		}
+		return "…"
+	}
+	return "…" + secret[len(secret)-shown:]
 }
 
 // TelegramBotRepository defines persistence operations for TelegramBot.

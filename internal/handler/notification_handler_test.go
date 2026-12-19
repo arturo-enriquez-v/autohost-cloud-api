@@ -22,7 +22,7 @@ type mockNotificationMarkerRepo struct {
 	ackCalls []string
 }
 
-func (m *mockNotificationMarkerRepo) GetSummary(ctx context.Context, userID string) (*identity.NotificationSummary, error) {
+func (m *mockNotificationMarkerRepo) GetSummary(ctx context.Context, userID string, _ []string) (*identity.NotificationSummary, error) {
 	return m.summary, nil
 }
 

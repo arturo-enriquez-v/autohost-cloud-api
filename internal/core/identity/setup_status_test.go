@@ -73,6 +73,10 @@ func (m *mockAuthRepo) FindRefreshToken(tokenHash string) (string, error) {
 	return "", nil
 }
 
+func (m *mockAuthRepo) ConsumeRefreshToken(tokenHash string) (string, error) {
+	return "", errors.New("not found")
+}
+
 func (m *mockAuthRepo) CountUsers() (int, error) {
 	return len(m.users), nil
 }
@@ -139,4 +143,3 @@ func TestSelfHostedSetupAndRegistrationLock(t *testing.T) {
 		t.Fatalf("expected existing admin to log in via Google OAuth, got user=%v err=%v", u, err)
 	}
 }
-

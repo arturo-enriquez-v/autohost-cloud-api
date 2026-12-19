@@ -6,11 +6,13 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
@@ -30,9 +32,14 @@ type NodeMetricHandler struct {
 	grpc          *grpcserver.NodeAgentServer
 	alertEventSvc *node.AlertEventService
 	redis         *redis.Client
+	rbacSvc       *identity.RBACService
 
 	cooldownMu sync.Mutex
 	cooldowns  map[string]time.Time // key: "nodeID:metricName"
+}
+
+func (h *NodeMetricHandler) SetRBACService(rbac *identity.RBACService) {
+	h.rbacSvc = rbac
 }
 
 func NewNodeMetricHandler(
@@ -63,8 +70,8 @@ func (h *NodeMetricHandler) Routes(nodeMetricMiddleware func(http.Handler) http.
 	})
 
 	// User-authenticated endpoints
-	r.With(middleware.Auth).Get("/{nodeId}/history", h.GetHistory)
-	r.With(middleware.Auth).Get("/{nodeId}/live", h.StreamLiveMetrics)
+	r.With(middleware.Auth, h.nodePerm(identity.PermMetricsRead)).Get("/{nodeId}/history", h.GetHistory)
+	r.With(middleware.Auth, h.nodePerm(identity.PermMetricsRead)).Get("/{nodeId}/live", h.StreamLiveMetrics)
 
 	return r
 }
@@ -75,14 +82,12 @@ func (h *NodeMetricHandler) PostMetrics(w http.ResponseWriter, r *http.Request) 
 	nodeToken := middleware.GetNodeToken(r.Context())
 
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	var nodeMetrics node.CreateNodeMetricRequest
 	if err := json.NewDecoder(r.Body).Decode(&nodeMetrics); err != nil {
-		fmt.Println("Error decoding JSON:", &nodeMetrics)
-		http.Error(w, "bad json", http.StatusBadRequest)
-		fmt.Println(err)
+		response.RespondError(w, http.StatusBadRequest, "bad json")
 		return
 	}
 
@@ -91,7 +96,8 @@ func (h *NodeMetricHandler) PostMetrics(w http.ResponseWriter, r *http.Request) 
 
 	// Usar el servicio para guardar las métricas
 	if _, err := h.service.StoreNodeMetric(&nodeMetrics); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("[ERROR] store metrics for node %s: %v", nodeToken.NodeID, err)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -175,20 +181,20 @@ func (h *NodeMetricHandler) checkThresholdAlerts(nodeID string, m *node.CreateNo
 func (h *NodeMetricHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 
-	// Verify the node belongs to the authenticated user.
+	// Verify the user has metrics:read permission on the node.
 	n, err := h.nodeService.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
-	if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermMetricsRead) {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -219,7 +225,7 @@ func (h *NodeMetricHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 		Bucket: bucket,
 	})
 	if err != nil {
-		http.Error(w, "could not fetch metrics history", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch metrics history")
 		return
 	}
 
@@ -232,20 +238,20 @@ func (h *NodeMetricHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 func (h *NodeMetricHandler) StreamLiveMetrics(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 
-	// Verify the node belongs to the authenticated user.
+	// Verify the user has metrics:read permission on the node.
 	n, err := h.nodeService.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
-	if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermMetricsRead) {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -257,7 +263,7 @@ func (h *NodeMetricHandler) StreamLiveMetrics(w http.ResponseWriter, r *http.Req
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 
@@ -308,10 +314,10 @@ func (h *NodeMetricHandler) StreamLiveMetrics(w http.ResponseWriter, r *http.Req
 
 		type liveMetric struct {
 			CPUUsagePercent    float32 `json:"cpu_usage_percent"`
-			RAMTotalBytes      uint64  `json:"ram_total_bytes"`
-			RAMUsedBytes       uint64  `json:"ram_used_bytes"`
-			RAMAvailableBytes  uint64  `json:"ram_available_bytes"`
-			RAMUsagePercent    float32 `json:"ram_usage_percent"`
+			RAMTotalBytes      uint64  `json:"memory_total_bytes"`
+			RAMUsedBytes       uint64  `json:"memory_used_bytes"`
+			RAMAvailableBytes  uint64  `json:"memory_available_bytes"`
+			RAMUsagePercent    float32 `json:"memory_usage_percent"`
 			DiskTotalBytes     uint64  `json:"disk_total_bytes"`
 			DiskUsedBytes      uint64  `json:"disk_used_bytes"`
 			DiskAvailableBytes uint64  `json:"disk_available_bytes"`
@@ -355,4 +361,9 @@ func (h *NodeMetricHandler) StreamLiveMetrics(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
+}
+
+// nodePerm returns the route-level node authorization middleware (see requireNodePerm).
+func (h *NodeMetricHandler) nodePerm(perm string) func(http.Handler) http.Handler {
+	return requireNodePerm(func() *identity.RBACService { return h.rbacSvc }, perm)
 }

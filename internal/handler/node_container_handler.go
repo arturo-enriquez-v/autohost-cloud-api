@@ -4,9 +4,9 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"time"
@@ -14,9 +14,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
+	"github.com/arturo/autohost-cloud-api/internal/platform"
 )
 
 // NodeContainerHandler streams real-time Docker container list snapshots from a
@@ -27,6 +29,15 @@ type NodeContainerHandler struct {
 	containerMetricSvc *node.ContainerMetricService
 	settingSvc         *node.ContainerSettingService
 	redis              *redis.Client
+	rbacSvc            *identity.RBACService
+
+	// snapshots and snapshotTimeout override how listContainers reaches the agent (tests only).
+	snapshots       containerSnapshotSource
+	snapshotTimeout time.Duration
+}
+
+func (h *NodeContainerHandler) SetRBACService(rbac *identity.RBACService) {
+	h.rbacSvc = rbac
 }
 
 func NewNodeContainerHandler(
@@ -49,24 +60,33 @@ func (h *NodeContainerHandler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Group(func(protected chi.Router) {
 		protected.Use(middleware.Auth)
-		protected.Get("/{nodeId}/stream", h.streamContainers)
-		protected.Get("/{nodeId}/metrics", h.getContainerMetrics)
-		protected.Get("/{nodeId}/settings", h.getContainerSettings)
-		protected.Put("/{nodeId}/settings", h.updateContainerSettings)
+		protected.With(h.nodePerm(identity.PermContainersRead)).Get("/{nodeId}", h.listContainers)
+		protected.With(h.nodePerm(identity.PermContainersRead)).Get("/{nodeId}/stream", h.streamContainers)
+		protected.With(h.nodePerm(identity.PermContainersRead)).Get("/{nodeId}/metrics", h.getContainerMetrics)
+		protected.With(h.nodePerm(identity.PermContainersRead)).Get("/{nodeId}/settings", h.getContainerSettings)
+		protected.With(h.nodePerm(identity.PermContainersSettings)).Put("/{nodeId}/settings", h.updateContainerSettings)
 	})
 	return r
 }
 
 // sseContainerInfo is the JSON shape of one container in the SSE event.
 type sseContainerInfo struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Image   string `json:"image"`
-	State   string `json:"state"`
-	Status  string `json:"status"`
-	CPU     string `json:"cpu,omitempty"`
-	Mem     string `json:"mem,omitempty"`
-	MemPerc string `json:"memPerc,omitempty"`
+	ID      string             `json:"id"`
+	Name    string             `json:"name"`
+	Image   string             `json:"image"`
+	State   string             `json:"state"`
+	Status  string             `json:"status"`
+	CPU     string             `json:"cpu,omitempty"`
+	Mem     string             `json:"mem,omitempty"`
+	MemPerc string             `json:"mem_perc,omitempty"`
+	Ports   []sseContainerPort `json:"ports,omitempty"`
+}
+
+// sseContainerPort is a container port published on the host.
+type sseContainerPort struct {
+	Public   uint32 `json:"public"`
+	Private  uint32 `json:"private"`
+	Protocol string `json:"protocol"`
 }
 
 // sseContainerList is the top-level SSE data payload.
@@ -80,20 +100,20 @@ type sseContainerList struct {
 func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 
-	// Verify the node belongs to the authenticated user.
+	// Verify the user has containers:read permission on the node.
 	n, err := h.nodeSvc.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
-	if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermContainersRead) {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -105,7 +125,7 @@ func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.R
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 
@@ -142,15 +162,15 @@ func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.R
 		}
 
 		// Subscribe to container updates for this node
-		pubsub := h.redis.Subscribe(r.Context(), fmt.Sprintf("nodes:%s:containers", nodeID))
-		defer pubsub.Close()
+		channel := platform.ContainerStreamChannel(nodeID)
+		pubsub := h.redis.Subscribe(r.Context(), channel)
 		redisCh := pubsub.Channel()
+		// Leave the channel first, then ask to stop only if nobody else (another tab) is still listening:
+		// the stop applies to the whole node, not to this tab.
+		defer stopContainerStreamIfIdle(h.redis, pubsub, nodeID)
 
 		// Request gRPC server to start streaming containers for this node
-		_ = h.redis.Publish(r.Context(), fmt.Sprintf("nodes:%s:containers:cmd", nodeID), "start").Err()
-		defer func() {
-			_ = h.redis.Publish(context.Background(), fmt.Sprintf("nodes:%s:containers:cmd", nodeID), "stop").Err()
-		}()
+		_ = h.redis.Publish(r.Context(), channel+":cmd", "start").Err()
 
 		for {
 			select {
@@ -205,23 +225,7 @@ func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.R
 				if !ok {
 					return
 				}
-				list := sseContainerList{
-					Error:      snapshot.GetError(),
-					Containers: make([]sseContainerInfo, 0, len(snapshot.GetContainers())),
-				}
-				for _, c := range snapshot.GetContainers() {
-					list.Containers = append(list.Containers, sseContainerInfo{
-						ID:      c.GetId(),
-						Name:    c.GetName(),
-						Image:   c.GetImage(),
-						State:   c.GetState(),
-						Status:  c.GetStatus(),
-						CPU:     c.GetCpu(),
-						Mem:     c.GetMem(),
-						MemPerc: c.GetMemPerc(),
-					})
-				}
-				data, _ := json.Marshal(list)
+				data, _ := json.Marshal(containerListFromPayload(snapshot))
 				if _, err := fmt.Fprintf(w, "event: containers\ndata: %s\n\n", data); err != nil {
 					log.Printf("[SSE] container stream write error for node %s: %v", nodeID, err)
 					return
@@ -236,18 +240,18 @@ func (h *NodeContainerHandler) streamContainers(w http.ResponseWriter, r *http.R
 func (h *NodeContainerHandler) getContainerMetrics(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 	n, err := h.nodeSvc.GetByID(nodeID)
 	if err != nil || n == nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "node not found")
 		return
 	}
-	if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermContainersRead) {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -261,7 +265,7 @@ func (h *NodeContainerHandler) getContainerMetrics(w http.ResponseWriter, r *htt
 	}
 
 	if containerName == "" && containerID == "" {
-		http.Error(w, "container_name or container_id parameter is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "container_name or container_id parameter is required")
 		return
 	}
 
@@ -294,7 +298,7 @@ func (h *NodeContainerHandler) getContainerMetrics(w http.ResponseWriter, r *htt
 	})
 	if err != nil {
 		log.Printf("[ERROR] fetch container metrics history: %v", err)
-		http.Error(w, "could not fetch container metrics history", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch container metrics history")
 		return
 	}
 
@@ -314,7 +318,7 @@ type updateContainerSettingsRequest struct {
 func (h *NodeContainerHandler) getContainerSettings(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -322,24 +326,24 @@ func (h *NodeContainerHandler) getContainerSettings(w http.ResponseWriter, r *ht
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
-		if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermContainersRead) {
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
 
 	if h.settingSvc == nil {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 
 	settings, err := h.settingSvc.GetByNodeID(r.Context(), nodeID)
 	if err != nil {
 		log.Printf("[ERROR] get container settings for node %s: %v", nodeID, err)
-		http.Error(w, "could not fetch container settings", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch container settings")
 		return
 	}
 
@@ -350,7 +354,7 @@ func (h *NodeContainerHandler) getContainerSettings(w http.ResponseWriter, r *ht
 func (h *NodeContainerHandler) updateContainerSettings(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -358,33 +362,38 @@ func (h *NodeContainerHandler) updateContainerSettings(w http.ResponseWriter, r 
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
-		if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermContainersSettings) {
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
 
 	if h.settingSvc == nil {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 
 	var req updateContainerSettingsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	saved, err := h.settingSvc.Save(r.Context(), nodeID, req.SortOrder, req.LockedContainers)
 	if err != nil {
 		log.Printf("[ERROR] update container settings for node %s: %v", nodeID, err)
-		http.Error(w, "could not save container settings", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not save container settings")
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(saved)
+}
+
+// nodePerm returns the route-level node authorization middleware (see requireNodePerm).
+func (h *NodeContainerHandler) nodePerm(perm string) func(http.Handler) http.Handler {
+	return requireNodePerm(func() *identity.RBACService { return h.rbacSvc }, perm)
 }

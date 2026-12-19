@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/platform"
@@ -38,6 +39,9 @@ type User struct {
 	Email           string    `db:"email"`
 	Name            *string   `db:"name"`
 	AvatarURL       *string   `db:"avatar_url"`
+	Role            string    `db:"role"`
+	IsActive        bool      `db:"is_active"`
+	CreatedBy       *string   `db:"created_by"`
 	PasswordHash    *string   `db:"password_hash"`
 	OAuthProvider   *string   `db:"oauth_provider"`
 	OAuthProviderID *string   `db:"oauth_provider_id"`
@@ -55,6 +59,7 @@ type AuthRepository interface {
 	StoreRefreshToken(userID, tokenHash, userAgent, ip string) error
 	RevokeRefreshToken(userID, tokenHash string) error
 	FindRefreshToken(tokenHash string) (userID string, err error)
+	ConsumeRefreshToken(tokenHash string) (userID string, err error)
 	CountUsers() (int, error)
 	FindFirstUser() (*User, error)
 }
@@ -63,10 +68,31 @@ type AuthRepository interface {
 type AuthService struct {
 	repo               AuthRepository
 	onFirstUserCreated func(userID string)
+
+	// signupMu serializes account creation so the "first user becomes admin" check (CountUsers == 0) and
+	// the insert cannot interleave between two concurrent sign-ups. Per-process only.
+	signupMu sync.Mutex
+
+	// refreshMu serializes refresh rotations so concurrent requests presenting the same token
+	// (parallel navigations, several tabs) resolve deterministically through refreshGrace.
+	refreshMu sync.Mutex
+	// refreshGrace maps a just-consumed refresh token hash to the pair issued for it. A request that
+	// re-presents the same token within refreshGracePeriod gets that pair instead of failing and logging
+	// the user out. Per-process only.
+	refreshGrace map[string]refreshGraceEntry
+	now          func() time.Time
+}
+
+// refreshGracePeriod is how long a consumed refresh token may be re-presented to receive the same rotated pair.
+const refreshGracePeriod = 30 * time.Second
+
+type refreshGraceEntry struct {
+	pair      TokenPair
+	expiresAt time.Time
 }
 
 func NewAuthService(repo AuthRepository) *AuthService {
-	return &AuthService{repo: repo}
+	return &AuthService{repo: repo, refreshGrace: make(map[string]refreshGraceEntry), now: time.Now}
 }
 
 // SetOnFirstUserCreated registers a callback invoked when the initial admin account is created.
@@ -103,7 +129,11 @@ func (s *AuthService) issueTokenPair(user *User, ua, ip string) (TokenPair, erro
 	if user.Name != nil {
 		name = *user.Name
 	}
-	access, err := platform.SignAccessToken(user.ID, user.Email, name)
+	role := user.Role
+	if role == "" {
+		role = RoleMember
+	}
+	access, err := platform.SignAccessToken(user.ID, user.Email, name, role)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -118,6 +148,9 @@ func (s *AuthService) issueTokenPair(user *User, ua, ip string) (TokenPair, erro
 // En modo self-hosted, permite el registro libre del primer usuario (Setup Wizard)
 // y bloquea registros posteriores a menos que ALLOW_REGISTRATION=true.
 func (s *AuthService) Register(email, name, password string) (userID string, err error) {
+	s.signupMu.Lock()
+	defer s.signupMu.Unlock()
+
 	count, err := s.repo.CountUsers()
 	if err != nil {
 		return "", err
@@ -154,7 +187,13 @@ func (s *AuthService) RegisterAndIssue(email, name, password, ua, ip string) (To
 	if err != nil {
 		return TokenPair{}, err
 	}
-	access, err := platform.SignAccessToken(userID, email, name)
+	role := RoleMember
+	if u, _ := s.repo.FindUserByID(userID); u != nil && u.Role != "" {
+		role = u.Role
+	} else if count, err := s.repo.CountUsers(); err == nil && count == 1 {
+		role = RoleAdmin
+	}
+	access, err := platform.SignAccessToken(userID, email, name, role)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -170,6 +209,10 @@ func (s *AuthService) Login(email, password string) (*User, error) {
 	user, err := s.repo.FindUserByEmail(email)
 	if err != nil || user == nil {
 		return nil, ErrInvalidCredentials
+	}
+
+	if user.Role != "" && !user.IsActive {
+		return nil, ErrUserDeactivated
 	}
 
 	if user.PasswordHash == nil {
@@ -196,7 +239,21 @@ func (s *AuthService) LoginAndIssue(email, password, ua, ip string) (TokenPair, 
 func (s *AuthService) RefreshTokens(oldPlain, ua, ip string) (TokenPair, error) {
 	oldHash := platform.HashRefreshToken(oldPlain)
 
-	userID, err := s.repo.FindRefreshToken(oldHash)
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	now := s.now()
+	for h, e := range s.refreshGrace {
+		if now.After(e.expiresAt) {
+			delete(s.refreshGrace, h)
+		}
+	}
+	if e, ok := s.refreshGrace[oldHash]; ok {
+		return e.pair, nil
+	}
+
+	// Atomically consume the old token: an expired, revoked or already-used token is rejected.
+	userID, err := s.repo.ConsumeRefreshToken(oldHash)
 	if err != nil {
 		return TokenPair{}, ErrInvalidRefreshToken
 	}
@@ -205,10 +262,16 @@ func (s *AuthService) RefreshTokens(oldPlain, ua, ip string) (TokenPair, error) 
 	if err != nil || user == nil {
 		return TokenPair{}, ErrInvalidRefreshToken
 	}
+	if user.Role != "" && !user.IsActive {
+		return TokenPair{}, ErrInvalidRefreshToken
+	}
 
-	_ = s.repo.RevokeRefreshToken(userID, oldHash)
-
-	return s.issueTokenPair(user, ua, ip)
+	pair, err := s.issueTokenPair(user, ua, ip)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	s.refreshGrace[oldHash] = refreshGraceEntry{pair: pair, expiresAt: now.Add(refreshGracePeriod)}
+	return pair, nil
 }
 
 // RevokeToken revoca un refresh token si existe.
@@ -229,6 +292,9 @@ func (s *AuthService) LoginOAuth(email, name, provider, providerID string) (*Use
 	if existing != nil {
 		return s.repo.FindOrCreateOAuthUser(email, name, provider, providerID)
 	}
+
+	s.signupMu.Lock()
+	defer s.signupMu.Unlock()
 
 	count, err := s.repo.CountUsers()
 	if err != nil {

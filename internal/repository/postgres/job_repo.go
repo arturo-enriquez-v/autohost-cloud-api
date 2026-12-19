@@ -70,13 +70,13 @@ func (r *JobRepository) FindByNodeID(nodeID string) ([]*jobs.Job, error) {
 	return out, nil
 }
 
-// FindPendingByNodeID returns pending jobs of a specific command type for a node.
-func (r *JobRepository) FindPendingByNodeID(nodeID string, commandType jobs.CommandType) ([]*jobs.Job, error) {
+// FindPendingByNodeID returns a node's pending jobs, oldest first.
+func (r *JobRepository) FindPendingByNodeID(nodeID string) ([]*jobs.Job, error) {
 	var models []JobModel
 	err := r.db.SelectContext(context.Background(), &models,
-		`SELECT id, node_id, command_name, command_type, status, params, output, error, created_at, started_at, finished_at
-		 FROM jobs WHERE node_id = $1 AND command_type = $2 AND status = 'pending'
-		 ORDER BY created_at ASC`, nodeID, string(commandType))
+		`SELECT id, node_id, command_name, command_type, status, params, output, error, created_at, started_at, finished_at, dispatched_at
+		 FROM jobs WHERE node_id = $1 AND status = 'pending'
+		 ORDER BY created_at ASC`, nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +85,12 @@ func (r *JobRepository) FindPendingByNodeID(nodeID string, commandType jobs.Comm
 		out[i] = modelToJob(m)
 	}
 	return out, nil
+}
+
+// MarkDispatched records when a job was handed to the node's agent.
+func (r *JobRepository) MarkDispatched(id string, at time.Time) error {
+	_, err := r.db.ExecContext(context.Background(), `UPDATE jobs SET dispatched_at = $1 WHERE id = $2`, at, id)
+	return err
 }
 
 // UpdateStatus updates a job's status, output and error. It also sets
@@ -123,16 +129,17 @@ func (r *JobRepository) UpdateStatus(id string, status jobs.JobStatus, output, e
 
 func modelToJob(m JobModel) *jobs.Job {
 	return &jobs.Job{
-		ID:          m.ID,
-		NodeID:      m.NodeID,
-		CommandName: m.CommandName,
-		CommandType: jobs.CommandType(m.CommandType),
-		Status:      jobs.JobStatus(m.Status),
-		Params:      m.Params,
-		Output:      m.Output.String,
-		Error:       m.Error.String,
-		CreatedAt:   m.CreatedAt,
-		StartedAt:   m.StartedAt,
-		FinishedAt:  m.FinishedAt,
+		ID:           m.ID,
+		NodeID:       m.NodeID,
+		CommandName:  m.CommandName,
+		CommandType:  jobs.CommandType(m.CommandType),
+		Status:       jobs.JobStatus(m.Status),
+		Params:       m.Params,
+		Output:       m.Output.String,
+		Error:        m.Error.String,
+		CreatedAt:    m.CreatedAt,
+		StartedAt:    m.StartedAt,
+		FinishedAt:   m.FinishedAt,
+		DispatchedAt: m.DispatchedAt,
 	}
 }

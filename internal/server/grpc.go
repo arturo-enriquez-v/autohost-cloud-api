@@ -38,7 +38,7 @@ func StartGRPCServer(lc fx.Lifecycle, agentServer *grpcserver.NodeAgentServer, p
 
 	recoveryInterceptor := func(p any) error {
 		log.Printf("[gRPC] panic recovered: %v\n%s", p, debug.Stack())
-		return status.Errorf(codes.Internal, "internal server error: %v", fmt.Sprintf("%v", p))
+		return status.Error(codes.Internal, "internal server error")
 	}
 
 	opts := []grpc.ServerOption{

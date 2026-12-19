@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"log"
 	"net/http"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
@@ -43,6 +44,7 @@ func (h *PlanHandler) GetUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	usage, err := h.service.GetUsage(userID)
 	if err != nil {
+		log.Printf("[ERROR] plan usage for user %s: %v", userID, err)
 		response.RespondError(w, http.StatusInternalServerError, "failed to retrieve usage")
 		return
 	}

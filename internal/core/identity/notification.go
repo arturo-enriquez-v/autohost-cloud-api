@@ -86,7 +86,9 @@ type NotificationSummary struct {
 
 // NotificationMarkerRepository defines methods to track user read markers and notification summaries.
 type NotificationMarkerRepository interface {
-	GetSummary(ctx context.Context, userID string) (*NotificationSummary, error)
+	// GetSummary counts and lists the alerts addressed to userID or fired on alertNodeIDs (nodes shared
+	// with them), and their external logs.
+	GetSummary(ctx context.Context, userID string, alertNodeIDs []string) (*NotificationSummary, error)
 	Acknowledge(ctx context.Context, userID, scope string) error
 }
 

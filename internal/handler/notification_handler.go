@@ -5,15 +5,23 @@ package handler
 
 import (
 	"encoding/json"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"net/http"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
+	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/go-chi/chi/v5"
 )
 
 type NotificationHandler struct {
-	repo identity.NotificationMarkerRepository
+	repo   identity.NotificationMarkerRepository
+	access alertAccess
+}
+
+// SetAlertAccess lets members of shared nodes see those nodes' alerts in the summary.
+func (h *NotificationHandler) SetAlertAccess(rbac *identity.RBACService, nodes *node.NodeService) {
+	h.access = alertAccess{rbac: rbac, nodes: nodes}
 }
 
 func NewNotificationHandler(repo identity.NotificationMarkerRepository) *NotificationHandler {
@@ -31,13 +39,13 @@ func (h *NotificationHandler) Routes() chi.Router {
 func (h *NotificationHandler) GetSummary(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
-	summary, err := h.repo.GetSummary(r.Context(), claims.UserID)
+	summary, err := h.repo.GetSummary(r.Context(), claims.UserID, h.access.visibleNodeIDs(r.Context(), claims.UserID))
 	if err != nil {
-		http.Error(w, `{"error":"failed to get notifications summary"}`, http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to get notifications summary")
 		return
 	}
 
@@ -52,13 +60,13 @@ type ackRequest struct {
 func (h *NotificationHandler) Acknowledge(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req ackRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -66,12 +74,12 @@ func (h *NotificationHandler) Acknowledge(w http.ResponseWriter, r *http.Request
 		req.Scope = "all"
 	}
 	if req.Scope != "alerts" && req.Scope != "logs" && req.Scope != "all" {
-		http.Error(w, `{"error":"invalid scope: must be 'alerts', 'logs' or 'all'"}`, http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid scope: must be 'alerts', 'logs' or 'all'")
 		return
 	}
 
 	if err := h.repo.Acknowledge(r.Context(), claims.UserID, req.Scope); err != nil {
-		http.Error(w, `{"error":"failed to acknowledge notifications"}`, http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to acknowledge notifications")
 		return
 	}
 

@@ -5,10 +5,12 @@ package handler
 
 import (
 	"encoding/json"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
@@ -19,17 +21,22 @@ import (
 type HypervisorHandler struct {
 	grpc    *grpcserver.NodeAgentServer
 	nodeSvc *node.NodeService
+	rbacSvc *identity.RBACService
 }
 
 func NewHypervisorHandler(grpc *grpcserver.NodeAgentServer, nodeSvc *node.NodeService) *HypervisorHandler {
 	return &HypervisorHandler{grpc: grpc, nodeSvc: nodeSvc}
 }
 
+func (h *HypervisorHandler) SetRBACService(rbac *identity.RBACService) {
+	h.rbacSvc = rbac
+}
+
 func (h *HypervisorHandler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Group(func(protected chi.Router) {
 		protected.Use(middleware.Auth)
-		protected.Get("/{nodeId}", h.get)
+		protected.With(h.nodePerm(identity.PermVMsRead)).Get("/{nodeId}", h.get)
 	})
 	return r
 }
@@ -45,7 +52,7 @@ type hypervisorResponse struct {
 func (h *HypervisorHandler) get(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -54,11 +61,11 @@ func (h *HypervisorHandler) get(w http.ResponseWriter, r *http.Request) {
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
-		if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermVMsRead) {
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
@@ -73,4 +80,9 @@ func (h *HypervisorHandler) get(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// nodePerm returns the route-level node authorization middleware (see requireNodePerm).
+func (h *HypervisorHandler) nodePerm(perm string) func(http.Handler) http.Handler {
+	return requireNodePerm(func() *identity.RBACService { return h.rbacSvc }, perm)
 }

@@ -13,6 +13,7 @@ type AutoHealConfig struct {
 	Enabled                      bool           `json:"enabled"`
 	ConsecutiveFailuresThreshold int            `json:"consecutive_failures_threshold"`
 	GracePeriodSeconds           int64          `json:"grace_period_seconds"`
+	Container                    string         `json:"container,omitempty"` // empty: the monitor's service name
 	Restart                      RestartConfig  `json:"restart"`
 	Recreate                     RecreateConfig `json:"recreate"`
 }
@@ -53,6 +54,19 @@ type AutoHealAlertContext struct {
 	NewState     AutoHealState
 	LastMessage  string
 	LatencyMs    int
+	// Event is what auto-heal did in this check, as apps.DetectAutoHealEvent reports it (the same event
+	// the history records): "restart", "recreate", "gave_up" or "recovered". Anything else sends nothing.
+	Event string
+	// Attempt is the restart or recreate attempt of the event.
+	Attempt int
+}
+
+// targetContainer is the container auto-heal acts on (see AutoHealConfig.Container).
+func (ac AutoHealAlertContext) targetContainer() string {
+	if ac.Config.Container != "" {
+		return ac.Config.Container
+	}
+	return ac.ServiceName
 }
 
 func formatDuration(seconds int64) string {
@@ -85,13 +99,19 @@ func formatTimestamp(ts *int64, fallback time.Time) string {
 	return fallback.UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
-// SendAutoHealTransitionAlert evaluates state transition and sends the appropriate SystemAlert.
+// SendAutoHealTransitionAlert emails the monitor's owner about an auto-heal event (see
+// AutoHealAlertContext.Event).
 func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, ac AutoHealAlertContext) {
 	if s == nil || s.redis == nil || ac.Recipient == "" {
 		return
 	}
+	if alert, ok := autoHealAlert(ac, time.Now()); ok {
+		_ = s.SendSystemAlert(ctx, alert)
+	}
+}
 
-	now := time.Now()
+// autoHealAlert builds the email for ac.Event; ok is false when the event sends none.
+func autoHealAlert(ac AutoHealAlertContext, now time.Time) (alert SystemAlert, ok bool) {
 	nowStr := now.UTC().Format("2006-01-02 15:04:05 UTC")
 	nodeLabel := ac.NodeHostname
 	if nodeLabel == "" {
@@ -111,9 +131,9 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 		"Check Type":   ac.CheckType,
 	}
 
-	// 1. Restart action executed
-	if len(ac.NewState.RestartTimestamps) > len(ac.OldState.RestartTimestamps) {
-		attempt := len(ac.NewState.RestartTimestamps)
+	switch ac.Event {
+	case "restart":
+		attempt := ac.Attempt
 		maxAttempts := ac.Config.Restart.MaxAttempts
 		threshold := ac.Config.ConsecutiveFailuresThreshold
 		if threshold <= 0 {
@@ -160,12 +180,12 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 			ac.LastMessage,
 			ac.NewState.ConsecutiveFailures,
 			threshold,
-			ac.ServiceName, attempt, maxAttempts,
+			ac.targetContainer(), attempt, maxAttempts,
 			ac.Config.GracePeriodSeconds,
 			ac.Config.Restart.WindowSeconds, ac.Config.Restart.WindowSeconds/60,
 		)
 
-		_ = s.SendSystemAlert(ctx, SystemAlert{
+		return SystemAlert{
 			Recipient:    ac.Recipient,
 			Severity:     string(SeverityWarning),
 			Service:      ac.ServiceName,
@@ -173,17 +193,14 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 			Timestamp:    nowStr,
 			MarkdownLogs: md,
 			Metadata:     metadata,
-		})
-		return
-	}
+		}, true
 
-	// 2. Recreate action executed
-	if ac.NewState.RecreateAttempts > ac.OldState.RecreateAttempts {
-		attempt := ac.NewState.RecreateAttempts
+	case "recreate":
+		attempt := ac.Attempt
 		maxAttempts := ac.Config.Recreate.MaxAttempts
 		composeFile := ac.Config.Recreate.ComposeFilePath
 		if composeFile == "" {
-			composeFile = "docker-compose.yml"
+			composeFile = "from the Compose labels of container " + ac.targetContainer()
 		}
 
 		outageStarted := formatTimestamp(ac.NewState.FailureStartedAt, now)
@@ -222,7 +239,7 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 			ac.Config.GracePeriodSeconds,
 		)
 
-		_ = s.SendSystemAlert(ctx, SystemAlert{
+		return SystemAlert{
 			Recipient:    ac.Recipient,
 			Severity:     string(SeverityWarning),
 			Service:      ac.ServiceName,
@@ -230,12 +247,9 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 			Timestamp:    nowStr,
 			MarkdownLogs: md,
 			Metadata:     metadata,
-		})
-		return
-	}
+		}, true
 
-	// 3. Critical Failure (Exhausted all recovery attempts)
-	if ac.NewState.Status == "CRITICAL_FAILED" && ac.OldState.Status != "CRITICAL_FAILED" {
+	case "gave_up": // every recovery step was used
 		outageStarted := formatTimestamp(ac.NewState.FailureStartedAt, now)
 		var totalDowntime string
 		if ac.NewState.FailureStartedAt != nil {
@@ -270,7 +284,7 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 			ac.LastMessage,
 		)
 
-		_ = s.SendSystemAlert(ctx, SystemAlert{
+		return SystemAlert{
 			Recipient:    ac.Recipient,
 			Severity:     string(SeverityCritical),
 			Service:      ac.ServiceName,
@@ -278,21 +292,9 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 			Timestamp:    nowStr,
 			MarkdownLogs: md,
 			Metadata:     metadata,
-		})
-		return
-	}
+		}, true
 
-	// 4. Recovered to HEALTHY after having experienced issues / AutoHeal actions
-	if ac.NewState.Status == "HEALTHY" && ac.OldState.Status != "HEALTHY" &&
-		(ac.OldState.Status == "COOLING_DOWN" ||
-			ac.OldState.Status == "DEGRADED" ||
-			ac.OldState.Status == "CRITICAL_FAILED" ||
-			ac.OldState.Status == "RESTARTING" ||
-			ac.OldState.Status == "RECREATING" ||
-			len(ac.OldState.RestartTimestamps) > 0 ||
-			ac.OldState.RecreateAttempts > 0 ||
-			ac.OldState.FailureStartedAt != nil) {
-
+	case "recovered":
 		failureStartedTs := ac.NewState.FailureStartedAt
 		if failureStartedTs == nil {
 			failureStartedTs = ac.OldState.FailureStartedAt
@@ -349,7 +351,7 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 			len(ac.NewState.RestartTimestamps),
 		)
 
-		_ = s.SendSystemAlert(ctx, SystemAlert{
+		return SystemAlert{
 			Recipient:    ac.Recipient,
 			Severity:     string(SeveritySuccess),
 			Service:      ac.ServiceName,
@@ -357,7 +359,7 @@ func (s *NotificationService) SendAutoHealTransitionAlert(ctx context.Context, a
 			Timestamp:    nowStr,
 			MarkdownLogs: md,
 			Metadata:     metadata,
-		})
-		return
+		}, true
 	}
+	return SystemAlert{}, false
 }

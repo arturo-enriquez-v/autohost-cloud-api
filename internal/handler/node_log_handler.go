@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
@@ -27,6 +29,11 @@ type NodeLogHandler struct {
 	grpc    *grpcserver.NodeAgentServer
 	nodeSvc *node.NodeService
 	redis   *redis.Client
+	rbacSvc *identity.RBACService
+}
+
+func (h *NodeLogHandler) SetRBACService(rbac *identity.RBACService) {
+	h.rbacSvc = rbac
 }
 
 func NewNodeLogHandler(grpc *grpcserver.NodeAgentServer, nodeSvc *node.NodeService, redis *redis.Client) *NodeLogHandler {
@@ -37,7 +44,7 @@ func (h *NodeLogHandler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Group(func(protected chi.Router) {
 		protected.Use(middleware.Auth)
-		protected.Get("/{nodeId}/stream", h.streamLogs)
+		protected.With(h.nodePerm(identity.PermLogsRead)).Get("/{nodeId}/stream", h.streamLogs)
 	})
 	return r
 }
@@ -49,10 +56,13 @@ type sseLogEntry struct {
 	Message     string `json:"message"`
 }
 
+// maxLogStreamLines caps the journal lines the agent sends before following the log.
+const maxLogStreamLines = 5000
+
 func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -61,21 +71,21 @@ func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
-		if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermLogsRead) {
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
 
-	// Optional query params.
+	// Optional query params. lines is capped so a huge value cannot make the agent send the whole journal.
 	unit := r.URL.Query().Get("unit") // e.g. "autohost-agent" or "" = all
 	lines := int32(100)
 	if lq := r.URL.Query().Get("lines"); lq != "" {
 		if n, err := strconv.Atoi(lq); err == nil && n >= 0 {
-			lines = int32(n)
+			lines = int32(min(n, maxLogStreamLines))
 		}
 	}
 
@@ -87,7 +97,7 @@ func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 
@@ -166,7 +176,7 @@ func (h *NodeLogHandler) streamLogs(w http.ResponseWriter, r *http.Request) {
 
 	// 2. In-memory broker fallback (local dev / monolith mode without Redis)
 	if h.grpc == nil {
-		http.Error(w, "node streaming not available", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "node streaming not available")
 		return
 	}
 
@@ -225,4 +235,9 @@ func writeSSELogEntry(w http.ResponseWriter, e *pb.LogEntryPayload) error {
 	}
 	_, err = fmt.Fprintf(w, "data: %s\n\n", data)
 	return err
+}
+
+// nodePerm returns the route-level node authorization middleware (see requireNodePerm).
+func (h *NodeLogHandler) nodePerm(perm string) func(http.Handler) http.Handler {
+	return requireNodePerm(func() *identity.RBACService { return h.rbacSvc }, perm)
 }

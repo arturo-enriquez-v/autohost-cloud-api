@@ -4,56 +4,50 @@
 package identity
 
 import (
-	"context"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 )
 
-func TestAutoHealTransitionAlert_NoDuplicates(t *testing.T) {
-	svc := &NotificationService{} // nil redis is fine for testing transition logic without crashing
-
-	// Case 1: Recovery when OldState was COOLING_DOWN and NewState is HEALTHY
-	ctx1 := AutoHealAlertContext{
+// The email follows the event the history records (apps.DetectAutoHealEvent), not its own comparison of
+// the states: no event, no email.
+func TestAutoHealAlert(t *testing.T) {
+	failed, acted := int64(1724626500), int64(1724626600)
+	base := AutoHealAlertContext{
 		Recipient:   "user@example.com",
 		ServiceName: "autohost-ollama",
-		OldState: AutoHealState{
-			Status:            "COOLING_DOWN",
-			RestartTimestamps: []int64{1724626600},
-		},
-		NewState: AutoHealState{
-			Status:            "HEALTHY",
-			RestartTimestamps: []int64{1724626600},
-		},
+		NodeID:      "node-1",
+		OldState:    AutoHealState{Status: "DEGRADED", FailureStartedAt: &failed},
+		NewState:    AutoHealState{Status: "COOLING_DOWN", FailureStartedAt: &failed, LastActionTimestamp: &acted},
 	}
-	svc.SendAutoHealTransitionAlert(context.Background(), ctx1)
-
-	// Case 2: Subsequent check 10 seconds later: OldState is HEALTHY, NewState is HEALTHY
-	// (Even if OldState still had timestamps) -> must NOT re-trigger recovery alert!
-	ctx2 := AutoHealAlertContext{
-		Recipient:   "user@example.com",
-		ServiceName: "autohost-ollama",
-		OldState: AutoHealState{
-			Status:            "HEALTHY",
-			RestartTimestamps: []int64{1724626600},
-		},
-		NewState: AutoHealState{
-			Status:            "HEALTHY",
-			RestartTimestamps: []int64{},
-		},
+	cases := []struct {
+		event     string
+		attempt   int
+		wantTitle string
+	}{
+		{"restart", 2, "Restarting service"},
+		{"recreate", 1, "Recreat"},
+		{"gave_up", 0, ""},
+		{"recovered", 0, ""},
+		{"", 0, "-"},
+		{"unknown", 0, "-"},
 	}
-	svc.SendAutoHealTransitionAlert(context.Background(), ctx2)
-
-	// Case 3: Steady state HEALTHY -> HEALTHY
-	ctx3 := AutoHealAlertContext{
-		Recipient:   "user@example.com",
-		ServiceName: "autohost-ollama",
-		OldState: AutoHealState{
-			Status:            "HEALTHY",
-			RestartTimestamps: []int64{},
-		},
-		NewState: AutoHealState{
-			Status:            "HEALTHY",
-			RestartTimestamps: []int64{},
-		},
+	for _, c := range cases {
+		ac := base
+		ac.Event, ac.Attempt = c.event, c.attempt
+		alert, ok := autoHealAlert(ac, time.Unix(acted, 0))
+		if c.wantTitle == "-" {
+			if ok {
+				t.Errorf("event %q: sent %q, want no email", c.event, alert.Title)
+			}
+			continue
+		}
+		if !ok || alert.Recipient != "user@example.com" || !strings.Contains(alert.Title, c.wantTitle) {
+			t.Errorf("event %q: ok=%v title=%q, want a title with %q", c.event, ok, alert.Title, c.wantTitle)
+		}
+		if c.attempt > 0 && !strings.Contains(alert.MarkdownLogs, fmt.Sprintf("Attempt %d", c.attempt)) {
+			t.Errorf("event %q: body does not mention attempt %d", c.event, c.attempt)
+		}
 	}
-	svc.SendAutoHealTransitionAlert(context.Background(), ctx3)
 }

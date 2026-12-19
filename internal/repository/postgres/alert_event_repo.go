@@ -109,9 +109,9 @@ func (r *AlertEventRepository) ListByUserID(userID string, limit, offset int) ([
 
 // ListFiltered returns alert events matching the filter plus the total matching count.
 func (r *AlertEventRepository) ListFiltered(userID string, filter node.AlertFilter, limit, offset int) ([]*node.AlertEvent, int, error) {
-	conds := []string{"user_id = $1"}
-	args := []interface{}{userID}
-	n := 2
+	conds := []string{"(user_id = $1 OR node_id = ANY($2::uuid[]))"}
+	args := []interface{}{userID, pq.Array(filter.VisibleNodeIDs)}
+	n := 3
 
 	if filter.NodeID != "" {
 		conds = append(conds, fmt.Sprintf("node_id = $%d", n))

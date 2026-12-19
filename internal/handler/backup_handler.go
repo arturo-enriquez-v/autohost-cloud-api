@@ -5,33 +5,37 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/dispatcher"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-chi/chi/v5"
 )
 
 type BackupHandler struct {
-	backupSvc  *apps.BackupService
-	jobSvc     *jobs.JobService
-	dispatcher dispatcher.ParamDispatcher
-	nodeSvc    *node.NodeService
+	backupSvc       *apps.BackupService
+	nodeSvc         *node.NodeService
+	rbacSvc         *identity.RBACService
+	nodeFileHandler *NodeFileHandler
+	files           *apps.BackupFileManager
+	runner          *apps.BackupRunner
+}
+
+func (h *BackupHandler) SetRBACService(rbac *identity.RBACService) {
+	h.rbacSvc = rbac
 }
 
 func NewBackupHandler(
@@ -39,13 +43,31 @@ func NewBackupHandler(
 	jobSvc *jobs.JobService,
 	disp dispatcher.ParamDispatcher,
 	nodeSvc *node.NodeService,
+	nodeFileHandler *NodeFileHandler,
 ) *BackupHandler {
-	return &BackupHandler{
-		backupSvc:  backupSvc,
-		jobSvc:     jobSvc,
-		dispatcher: disp,
-		nodeSvc:    nodeSvc,
+	bh := &BackupHandler{
+		backupSvc:       backupSvc,
+		nodeSvc:         nodeSvc,
+		nodeFileHandler: nodeFileHandler,
 	}
+	// Only hand real (non-nil) dependencies to the file manager: a nil pointer wrapped in an interface
+	// would look configured and panic on use.
+	var nodes apps.BackupNodeLookup
+	if nodeSvc != nil {
+		nodes = nodeSvc
+	}
+	var files apps.SharedFileOps
+	if nodeFileHandler != nil && nodeFileHandler.SharedFiles() != nil {
+		files = nodeFileHandler.SharedFiles()
+	}
+	bh.files = apps.NewBackupFileManager(backupSvc, nodes, files)
+	var jobDispatcher apps.BackupJobDispatcher
+	if disp != nil {
+		jobDispatcher = disp
+	}
+	bh.runner = apps.NewBackupRunner(backupSvc, jobSvc, jobDispatcher)
+	// Replicating finished backups is wired in app.WireBackupReplication, which runs in every mode.
+	return bh
 }
 
 func (h *BackupHandler) Routes(nodeAuthMiddleware func(http.Handler) http.Handler) chi.Router {
@@ -65,14 +87,15 @@ func (h *BackupHandler) Routes(nodeAuthMiddleware func(http.Handler) http.Handle
 		userRouter.Use(middleware.Auth)
 
 		// Configs
-		userRouter.Get("/config/{nodeId}/{containerName}", h.GetConfig)
-		userRouter.Put("/config/{nodeId}/{containerName}", h.UpsertConfig)
+		userRouter.With(h.nodePerm(identity.PermBackupsRead)).Get("/config/{nodeId}/{containerName}", h.GetConfig)
+		userRouter.With(h.nodePerm(identity.PermBackupsManage)).Put("/config/{nodeId}/{containerName}", h.UpsertConfig)
 
 		// Records
-		userRouter.Get("/records/{nodeId}/{containerName}", h.ListRecords)
+		userRouter.With(h.nodePerm(identity.PermBackupsRead)).Get("/records/{nodeId}/{containerName}", h.ListRecords)
+		userRouter.Delete("/records/{recordId}", h.DeleteRecord)
 
 		// Run / Restore / Download Actions
-		userRouter.Post("/run/{nodeId}/{containerName}", h.RunManualBackup)
+		userRouter.With(h.nodePerm(identity.PermBackupsCreate)).Post("/run/{nodeId}/{containerName}", h.RunManualBackup)
 		userRouter.Post("/restore/{recordId}", h.RestoreBackup)
 		userRouter.Get("/download/{recordId}", h.DownloadBackup)
 		userRouter.Get("/storage-usage", h.GetStorageUsage)
@@ -81,36 +104,21 @@ func (h *BackupHandler) Routes(nodeAuthMiddleware func(http.Handler) http.Handle
 	return r
 }
 
-func getSystemR2Credential() *apps.StorageCredential {
-	accountID := os.Getenv("R2_ACCOUNT_ID")
-	accessKey := os.Getenv("R2_ACCESS_KEY_ID")
-	secretKey := os.Getenv("R2_SECRET_ACCESS_KEY")
-	bucketRaw := os.Getenv("R2_BUCKET_NAME")
-
-	if accountID == "" || accessKey == "" || secretKey == "" || bucketRaw == "" {
-		return nil
-	}
-
-	bucketName := strings.Split(strings.TrimSpace(bucketRaw), "/")[0]
-
-	return &apps.StorageCredential{
-		ID:              "system-managed-r2",
-		Name:            "Autohost Cloud Storage (Incluido)",
-		Provider:        "r2",
-		Endpoint:        fmt.Sprintf("https://%s.r2.cloudflarestorage.com", accountID),
-		Bucket:          bucketName,
-		Region:          "auto",
-		AccessKeyID:     accessKey,
-		SecretAccessKey: secretKey,
-		IsDefault:       true,
-	}
-}
-
 // ─── Config Handlers ────────────────────────────────────────────────────────
 
 func (h *BackupHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	nodeID := chi.URLParam(r, "nodeId")
 	containerName := chi.URLParam(r, "containerName")
+
+	claims := middleware.GetClaims(r.Context())
+	if claims == nil {
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermBackupsRead); err != nil || !ok {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
+		return
+	}
 
 	cfg, err := h.backupSvc.GetConfigByContainer(nodeID, containerName)
 	if err != nil {
@@ -118,13 +126,14 @@ func (h *BackupHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]any{
 				"configured":          false,
-				"storage_destination": "local_and_parent",
+				"storage_destination": "local",
+				"replica_node_id":     nil,
 				"backup_method":       "volume",
 				"retention_count":     7,
 			})
 			return
 		}
-		http.Error(w, "failed to fetch backup config", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to fetch backup config")
 		return
 	}
 
@@ -139,6 +148,7 @@ type upsertConfigRequest struct {
 	PauseContainer     bool     `json:"pause_container"`
 	BackupMethod       string   `json:"backup_method"`
 	StorageDestination string   `json:"storage_destination"`
+	ReplicaNodeID      *string  `json:"replica_node_id"`
 	PgUser             string   `json:"pg_user"`
 	Enabled            bool     `json:"enabled"`
 }
@@ -146,23 +156,39 @@ type upsertConfigRequest struct {
 func (h *BackupHandler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 	containerName := chi.URLParam(r, "containerName")
 
-	var req upsertConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermBackupsManage); err != nil || !ok {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
+	var req upsertConfigRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if err := validateContainerName(containerName); err != nil {
+		writeJSONError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	for _, v := range req.Volumes {
+		if err := validateBackupVolume(v); err != nil {
+			writeJSONError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
 	volsRaw, _ := json.Marshal(req.Volumes)
-	cronExpr := req.CronExpression
+	cronExpr := strings.TrimSpace(req.CronExpression)
 	if cronExpr == "" {
-		cronExpr = "0 3 * * *"
+		cronExpr = apps.DefaultBackupCron
 	}
 	retention := req.RetentionCount
 	if retention <= 0 {
@@ -175,13 +201,38 @@ func (h *BackupHandler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	storageDest := strings.ToLower(strings.TrimSpace(req.StorageDestination))
-	if storageDest != "local" && storageDest != "s3" {
-		storageDest = "local_and_parent"
+	switch storageDest {
+	case "local", "local_and_parent", "local_and_replica", "remote_node":
+	default:
+		storageDest = "local"
 	}
 
-	pgUser := req.PgUser
+	var replicaNodeID *string
+	if req.ReplicaNodeID != nil && strings.TrimSpace(*req.ReplicaNodeID) != "" {
+		rid := strings.TrimSpace(*req.ReplicaNodeID)
+		if rid == nodeID {
+			writeJSONError(w, "replica_node_id cannot be the same as the source node", http.StatusBadRequest)
+			return
+		}
+		if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, rid, identity.PermFilesWrite); err != nil || !ok {
+			writeJSONError(w, "forbidden: no write permission on selected replica node", http.StatusForbidden)
+			return
+		}
+		replicaNodeID = &rid
+	}
+
+	if (storageDest == "remote_node" || storageDest == "local_and_replica") && replicaNodeID == nil {
+		writeJSONError(w, "replica_node_id is required for remote_node or local_and_replica storage", http.StatusBadRequest)
+		return
+	}
+
+	pgUser := strings.TrimSpace(req.PgUser)
 	if pgUser == "" {
 		pgUser = "postgres"
+	}
+	if err := validatePgIdentifier("user", pgUser); err != nil {
+		writeJSONError(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	cfg, err := h.backupSvc.UpsertConfig(&apps.BackupConfig{
@@ -194,12 +245,17 @@ func (h *BackupHandler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 		PauseContainer:     req.PauseContainer,
 		BackupMethod:       backupMethod,
 		StorageDestination: storageDest,
+		ReplicaNodeID:      replicaNodeID,
 		PgUser:             pgUser,
 		Enabled:            req.Enabled,
 	})
+	if errors.Is(err, apps.ErrInvalidBackupSchedule) {
+		writeJSONError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		log.Printf("[ERROR] upsert backup config: %v", err)
-		http.Error(w, "failed to save backup config", http.StatusInternalServerError)
+		writeJSONError(w, "failed to save backup config", http.StatusInternalServerError)
 		return
 	}
 
@@ -213,14 +269,76 @@ func (h *BackupHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 	nodeID := chi.URLParam(r, "nodeId")
 	containerName := chi.URLParam(r, "containerName")
 
+	claims := middleware.GetClaims(r.Context())
+	if claims == nil {
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermBackupsRead); err != nil || !ok {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
 	recs, err := h.backupSvc.ListRecordsByContainer(nodeID, containerName)
 	if err != nil {
-		http.Error(w, "failed to fetch backup records", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "failed to fetch backup records")
+		return
+	}
+
+	h.files.ReconcileRecords(r.Context(), recs)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(recs)
+}
+
+func (h *BackupHandler) DeleteRecord(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.GetClaims(r.Context())
+	if claims == nil {
+		writeJSONError(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	recordID := chi.URLParam(r, "recordId")
+	rec, err := h.backupSvc.GetRecordByID(recordID)
+	if err != nil || rec == nil {
+		writeJSONError(w, "backup record not found", http.StatusNotFound)
+		return
+	}
+
+	if h.rbacSvc != nil {
+		if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, rec.NodeID, identity.PermBackupsManage); err != nil || !ok {
+			writeJSONError(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	} else if rec.UserID != claims.UserID {
+		writeJSONError(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	if err := h.files.DeleteBackup(r.Context(), rec, deletedByLabel(claims)); err != nil {
+		var partial *apps.PartialDeleteError
+		switch {
+		case errors.Is(err, apps.ErrBackupStillRunning):
+			writeJSONError(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, apps.ErrBackupInObjectStorage):
+			writeJSONError(w, err.Error(), http.StatusNotImplemented)
+		case errors.As(err, &partial):
+			writeJSONError(w, partial.Error(), http.StatusFailedDependency)
+		default:
+			writeJSONError(w, "archive removed but failed to update record", http.StatusInternalServerError)
+		}
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(recs)
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "deleted"})
+}
+
+func deletedByLabel(c *middleware.Claims) string {
+	if c.Email != "" {
+		return c.Email
+	}
+	return c.UserID
 }
 
 func writeJSONError(w http.ResponseWriter, msg string, code int) {
@@ -241,136 +359,17 @@ func (h *BackupHandler) RunManualBackup(w http.ResponseWriter, r *http.Request) 
 	nodeID := chi.URLParam(r, "nodeId")
 	containerName := chi.URLParam(r, "containerName")
 
-	cfg, err := h.backupSvc.GetConfigByContainer(nodeID, containerName)
-	if err != nil || cfg == nil {
-		volsRaw, _ := json.Marshal([]string{})
-		cfg, err = h.backupSvc.UpsertConfig(&apps.BackupConfig{
-			UserID:             claims.UserID,
-			NodeID:             nodeID,
-			ContainerName:      containerName,
-			Volumes:            volsRaw,
-			CronExpression:     "0 3 * * *",
-			RetentionCount:     7,
-			PauseContainer:     true,
-			BackupMethod:       "volume",
-			StorageDestination: "local_and_parent",
-			PgUser:             "postgres",
-			Enabled:            true,
-		})
-		if err != nil {
-			log.Printf("[ERROR] auto-initialize backup config failed: %v", err)
-			writeJSONError(w, fmt.Sprintf("could not initialize backup config: %v", err), http.StatusInternalServerError)
-			return
-		}
-	}
-
-	storageDest := cfg.StorageDestination
-	if storageDest == "" {
-		storageDest = "local_and_parent"
-	}
-
-	var cred *apps.StorageCredential
-	if storageDest == "s3" {
-		cred = getSystemR2Credential()
-		if cred == nil {
-			writeJSONError(w, "Cloudflare R2 storage not configured in server environment variables", http.StatusBadRequest)
-			return
-		}
-	}
-
-	var vols []string
-	_ = json.Unmarshal(cfg.Volumes, &vols)
-
-	nowStr := time.Now().Format("2006-01-02_150405")
-	backupMethod := cfg.BackupMethod
-	if backupMethod != "pg_dump" && backupMethod != "image" {
-		backupMethod = "volume"
-	}
-
-	var s3KeyPtr *string
-	if storageDest == "s3" {
-		var ext string
-		switch backupMethod {
-		case "pg_dump":
-			ext = "sql.gz"
-		case "image":
-			ext = "image.tar.gz"
-		default:
-			ext = "tar.gz"
-		}
-		key := fmt.Sprintf("backups/users/%s/nodes/%s/apps/%s/%s/%s.%s", claims.UserID, nodeID, containerName, nowStr, containerName, ext)
-		s3KeyPtr = &key
-	}
-
-	rec, err := h.backupSvc.CreateRecord(&apps.BackupRecord{
-		BackupConfigID:     cfg.ID,
-		NodeID:             nodeID,
-		UserID:             claims.UserID,
-		ContainerName:      containerName,
-		StorageDestination: storageDest,
-		S3Key:              s3KeyPtr,
-		BackupMethod:       backupMethod,
-		TriggerType:        "manual",
-		Status:             "running",
-	})
-	if err != nil {
-		log.Printf("[ERROR] create backup record failed: %v", err)
-		writeJSONError(w, fmt.Sprintf("could not initiate backup record: %v", err), http.StatusInternalServerError)
+	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, nodeID, identity.PermBackupsCreate); err != nil || !ok {
+		writeJSONError(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
-	apiURL := resolveAPIURL(r)
-
-	var commandName string
-	paramsMap := map[string]any{
-		"container_name":      containerName,
-		"backup_record_id":    rec.ID,
-		"storage_destination": storageDest,
-		"retention_count":     cfg.RetentionCount,
-		"api_url":             apiURL,
-	}
-
-	if storageDest == "s3" && cred != nil && s3KeyPtr != nil {
-		paramsMap["s3"] = map[string]any{
-			"endpoint":          cred.Endpoint,
-			"bucket":            cred.Bucket,
-			"region":            cred.Region,
-			"access_key_id":     cred.AccessKeyID,
-			"secret_access_key": cred.SecretAccessKey,
-			"s3_key":            *s3KeyPtr,
-		}
-	}
-
-	switch backupMethod {
-	case "pg_dump":
-		commandName = "docker.pg.backup"
-		pgUser := cfg.PgUser
-		if pgUser == "" {
-			pgUser = "postgres"
-		}
-		paramsMap["pg_user"] = pgUser
-	case "image":
-		commandName = "docker.image.backup"
-	default:
-		commandName = "docker.volume.backup"
-		paramsMap["volumes"] = vols
-		paramsMap["pause_container"] = cfg.PauseContainer
-	}
-
-	paramsBytes, _ := json.Marshal(paramsMap)
-
-	j, err := h.jobSvc.DispatchWithParams(nodeID, commandName, jobs.CommandTypeDefault, string(paramsBytes))
+	rec, err := h.runner.RunManual(claims.UserID, nodeID, containerName, h.agentAPIURL(r))
 	if err != nil {
-		_ = h.backupSvc.UpdateRecordStatus(rec.ID, "failed", "", "", "", 0, strPtr(err.Error()))
-		log.Printf("[ERROR] dispatch backup job failed: %v", err)
-		writeJSONError(w, fmt.Sprintf("failed to dispatch backup job: %v", err), http.StatusInternalServerError)
+		log.Printf("[ERROR] run backup of %s on node %s: %v", containerName, nodeID, err)
+		writeJSONError(w, "could not start backup", http.StatusInternalServerError)
 		return
 	}
-
-	_ = h.backupSvc.UpdateRecordJobID(rec.ID, j.ID)
-	rec.JobID = &j.ID
-
-	_ = h.dispatcher.DispatchJobWithParams(nodeID, j.ID, commandName, jobs.CommandTypeDefault, string(paramsBytes))
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(rec)
@@ -379,111 +378,50 @@ func (h *BackupHandler) RunManualBackup(w http.ResponseWriter, r *http.Request) 
 func (h *BackupHandler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	recordID := chi.URLParam(r, "recordId")
 	rec, err := h.backupSvc.GetRecordByID(recordID)
 	if err != nil || rec == nil {
-		http.Error(w, "backup record not found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "backup record not found")
 		return
 	}
 
-	cfg, err := h.backupSvc.GetConfigByID(rec.BackupConfigID)
-	if err != nil || cfg == nil {
-		http.Error(w, "backup configuration missing", http.StatusBadRequest)
+	if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, rec.NodeID, identity.PermBackupsRestore); err != nil || !ok {
+		response.RespondError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
-	apiURL := resolveAPIURL(r)
-
-	restoreMethod := rec.BackupMethod
-	if restoreMethod == "" {
-		restoreMethod = "volume"
+	restoreRec, jobID, err := h.runner.Restore(claims.UserID, rec, h.agentAPIURL(r))
+	if errors.Is(err, apps.ErrBackupConfigMissing) {
+		response.RespondError(w, http.StatusBadRequest, "backup configuration missing")
+		return
 	}
-
-	paramsMap := map[string]any{
-		"container_name": rec.ContainerName,
-	}
-
-	if rec.LocalPath != nil && *rec.LocalPath != "" {
-		paramsMap["local_path"] = *rec.LocalPath
-	}
-	if rec.ParentPath != nil && *rec.ParentPath != "" {
-		paramsMap["parent_download_url"] = fmt.Sprintf("%s/v1/backups/node-download/%s/%s", apiURL, rec.NodeID, rec.ID)
-	}
-
-	if rec.S3Key != nil && *rec.S3Key != "" {
-		if cred := getSystemR2Credential(); cred != nil {
-			paramsMap["s3"] = map[string]any{
-				"endpoint":          cred.Endpoint,
-				"bucket":            cred.Bucket,
-				"region":            cred.Region,
-				"access_key_id":     cred.AccessKeyID,
-				"secret_access_key": cred.SecretAccessKey,
-				"s3_key":            *rec.S3Key,
-			}
-		}
-	}
-
-	var restoreCommandName string
-	switch restoreMethod {
-	case "pg_dump":
-		restoreCommandName = "docker.pg.restore"
-		pgUser := cfg.PgUser
-		if pgUser == "" {
-			pgUser = "postgres"
-		}
-		paramsMap["pg_user"] = pgUser
-	case "image":
-		restoreCommandName = "docker.image.restore"
-	default:
-		restoreCommandName = "docker.volume.restore"
-		var vols []string
-		_ = json.Unmarshal(cfg.Volumes, &vols)
-		paramsMap["volumes"] = vols
-	}
-
-	paramsBytes, _ := json.Marshal(paramsMap)
-
-	restoreRec, err := h.backupSvc.CreateRecord(&apps.BackupRecord{
-		BackupConfigID:     cfg.ID,
-		NodeID:             rec.NodeID,
-		UserID:             claims.UserID,
-		ContainerName:      rec.ContainerName,
-		StorageDestination: rec.StorageDestination,
-		LocalPath:          rec.LocalPath,
-		ParentPath:         rec.ParentPath,
-		S3Key:              rec.S3Key,
-		FileSizeBytes:      rec.FileSizeBytes,
-		BackupMethod:       restoreMethod,
-		TriggerType:        "restore",
-		Status:             "running",
-	})
 	if err != nil {
-		log.Printf("[ERROR] create restore record failed: %v", err)
-		writeJSONError(w, fmt.Sprintf("could not initiate restore record: %v", err), http.StatusInternalServerError)
+		log.Printf("[ERROR] restore backup %s: %v", rec.ID, err)
+		writeJSONError(w, "could not start restore", http.StatusInternalServerError)
 		return
 	}
-
-	j, err := h.jobSvc.DispatchWithParams(rec.NodeID, restoreCommandName, jobs.CommandTypeDefault, string(paramsBytes))
-	if err != nil {
-		_ = h.backupSvc.UpdateRecordStatus(restoreRec.ID, "failed", "", "", "", 0, strPtr(err.Error()))
-		writeJSONError(w, "failed to dispatch restore job", http.StatusInternalServerError)
-		return
-	}
-
-	_ = h.backupSvc.UpdateRecordJobID(restoreRec.ID, j.ID)
-
-	_ = h.dispatcher.DispatchJobWithParams(rec.NodeID, j.ID, restoreCommandName, jobs.CommandTypeDefault, string(paramsBytes))
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"status":    "restoring",
-		"job_id":    j.ID,
+		"job_id":    jobID,
 		"record_id": restoreRec.ID,
 	})
+}
+
+// agentAPIURL is the URL the node agent uses to reach this API (archive uploads and downloads).
+func (h *BackupHandler) agentAPIURL(r *http.Request) string {
+	if h.nodeFileHandler != nil {
+		return h.nodeFileHandler.ResolveMasterBaseURL(r)
+	}
+	if u := platform.AgentAPIURL(nil, requestBaseURL(r)); u != "" {
+		return u
+	}
+	return "http://127.0.0.1:" + platform.AgentAPIPort()
 }
 
 // ─── Upload & Download Handlers ─────────────────────────────────────────────
@@ -503,6 +441,14 @@ func (h *BackupHandler) UploadReplicatedBackup(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, "backup record not found", http.StatusNotFound)
 		return
 	}
+	if rec.NodeID != nodeID {
+		writeJSONError(w, "forbidden: backup record belongs to another node", http.StatusForbidden)
+		return
+	}
+	if err := validateContainerName(rec.ContainerName); err != nil {
+		writeJSONError(w, "invalid container name on backup record", http.StatusBadRequest)
+		return
+	}
 
 	filename := r.URL.Query().Get("filename")
 	if filename == "" {
@@ -520,14 +466,13 @@ func (h *BackupHandler) UploadReplicatedBackup(w http.ResponseWriter, r *http.Re
 			log.Printf("[WARN] parent storage %s usage is high (%.1f%%)", baseDir, usage.UsagePercent)
 		}
 	}
-	targetDir := filepath.Join(baseDir, "nodes", nodeID, rec.ContainerName)
+	targetDir, targetPath := h.files.ParentArchiveLocation(nodeID, rec.ContainerName, filename)
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		log.Printf("[ERROR] create parent backup dir %s: %v", targetDir, err)
 		writeJSONError(w, "failed to create storage directory", http.StatusInternalServerError)
 		return
 	}
 
-	targetPath := filepath.Join(targetDir, filename)
 	tmpPath := targetPath + ".part"
 
 	out, err := os.Create(tmpPath)
@@ -552,13 +497,8 @@ func (h *BackupHandler) UploadReplicatedBackup(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// Update database with parent path and file size
-	_ = h.backupSvc.UpdateRecordParentPath(recordID, targetPath, n)
-
-	// Clean up old replicated backups on parent node if retention count is configured
-	if cfg, err := h.backupSvc.GetConfigByID(rec.BackupConfigID); err == nil && cfg.RetentionCount > 0 {
-		h.cleanupOldReplicas(targetDir, cfg.RetentionCount)
-	}
+	// Record the parent copy, start the replica copy (if configured) and apply retention.
+	h.files.AfterParentUpload(rec, targetDir, targetPath, n, h.agentAPIURL(r))
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
@@ -583,18 +523,28 @@ func (h *BackupHandler) DownloadForNode(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, "backup record not found", http.StatusNotFound)
 		return
 	}
-
-	if rec.ParentPath == nil || *rec.ParentPath == "" {
-		writeJSONError(w, "no replicated backup file available on parent node", http.StatusNotFound)
+	// Restores are dispatched to the record's own node; no other node may fetch its archive.
+	if rec.NodeID != nodeID {
+		writeJSONError(w, "forbidden: backup record belongs to another node", http.StatusForbidden)
 		return
 	}
 
-	if _, err := os.Stat(*rec.ParentPath); err != nil {
-		writeJSONError(w, "replicated file not found on disk", http.StatusNotFound)
-		return
+	if parentPath := h.files.TrustedParentPath(rec); parentPath != "" {
+		if _, err := os.Stat(parentPath); err == nil {
+			http.ServeFile(w, r, parentPath)
+			return
+		}
 	}
 
-	http.ServeFile(w, r, *rec.ParentPath)
+	if rec.ReplicaNodeID != nil && *rec.ReplicaNodeID != "" && rec.ReplicaPath != nil && *rec.ReplicaPath != "" && h.nodeFileHandler != nil && h.nodeSvc != nil {
+		if replicaNode, err := h.nodeSvc.GetByID(*rec.ReplicaNodeID); err == nil && replicaNode != nil {
+			if err := h.nodeFileHandler.StreamSharedFileAttachment(w, r, replicaNode, *rec.ReplicaPath, filepath.Base(*rec.ReplicaPath)); err == nil {
+				return
+			}
+		}
+	}
+
+	writeJSONError(w, "no replicated backup file available on parent or replica node", http.StatusNotFound)
 }
 
 func (h *BackupHandler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
@@ -611,98 +561,64 @@ func (h *BackupHandler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if rec.UserID != claims.UserID {
+	if h.rbacSvc != nil {
+		// backups:create, not backups:read: the archive holds all of the container's data (databases,
+		// secrets), and viewers have backups:read.
+		if ok, err := h.rbacSvc.HasNodePermission(r.Context(), claims.UserID, rec.NodeID, identity.PermBackupsCreate); err != nil || !ok {
+			writeJSONError(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	} else if rec.UserID != claims.UserID {
 		writeJSONError(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
 	// 1. If stored on parent node disk, serve directly
-	if rec.ParentPath != nil && *rec.ParentPath != "" {
-		if _, err := os.Stat(*rec.ParentPath); err == nil {
-			filename := filepath.Base(*rec.ParentPath)
-			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
-			http.ServeFile(w, r, *rec.ParentPath)
+	if parentPath := h.files.TrustedParentPath(rec); parentPath != "" {
+		if _, err := os.Stat(parentPath); err == nil {
+			filename := filepath.Base(parentPath)
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+			http.ServeFile(w, r, parentPath)
 			return
 		}
 	}
 
-	// 2. If stored in S3/R2, generate presigned URL
-	if rec.S3Key != nil && *rec.S3Key != "" {
-		cred := getSystemR2Credential()
-		if cred != nil {
-			s3Client := s3.New(s3.Options{
-				Region:       cred.Region,
-				Credentials:  credentials.NewStaticCredentialsProvider(cred.AccessKeyID, cred.SecretAccessKey, ""),
-				BaseEndpoint: aws.String(cred.Endpoint),
-				UsePathStyle: true,
-			})
-
-			presignClient := s3.NewPresignClient(s3Client)
-			filename := filepath.Base(*rec.S3Key)
-			disposition := fmt.Sprintf("attachment; filename=\"%s\"", filename)
-
-			presignedReq, err := presignClient.PresignGetObject(r.Context(), &s3.GetObjectInput{
-				Bucket:                     aws.String(cred.Bucket),
-				Key:                        aws.String(*rec.S3Key),
-				ResponseContentDisposition: aws.String(disposition),
-			}, s3.WithPresignExpires(15*time.Minute))
-
-			if err == nil {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]string{
-					"download_url": presignedReq.URL,
-					"filename":     filename,
-				})
+	// 2. If stored on the source node's shared directory, stream via gRPC/HTTP
+	if rec.LocalPath != nil && *rec.LocalPath != "" && h.nodeFileHandler != nil && h.nodeSvc != nil {
+		if srcNode, err := h.nodeSvc.GetByID(rec.NodeID); err == nil && srcNode != nil {
+			relPath := apps.SharedBackupRelPath(*rec.LocalPath, rec.ContainerName)
+			filename := filepath.Base(*rec.LocalPath)
+			if err := h.nodeFileHandler.StreamSharedFileAttachment(w, r, srcNode, relPath, filename); err == nil {
 				return
+			} else {
+				log.Printf("[WARN] stream backup from source node %s (%s) failed: %v", rec.NodeID, relPath, err)
 			}
-			log.Printf("[ERROR] presign download URL failed: %v", err)
 		}
 	}
 
-	writeJSONError(w, "backup file is not available on parent server (stored locally on remote node)", http.StatusNotFound)
+	// 3. If replicated to another node's shared directory, stream from replica node
+	if rec.ReplicaNodeID != nil && *rec.ReplicaNodeID != "" && rec.ReplicaPath != nil && *rec.ReplicaPath != "" && h.nodeFileHandler != nil && h.nodeSvc != nil {
+		if replicaNode, err := h.nodeSvc.GetByID(*rec.ReplicaNodeID); err == nil && replicaNode != nil {
+			filename := filepath.Base(*rec.ReplicaPath)
+			if err := h.nodeFileHandler.StreamSharedFileAttachment(w, r, replicaNode, *rec.ReplicaPath, filename); err == nil {
+				return
+			} else {
+				log.Printf("[WARN] stream backup from replica node %s (%s) failed: %v", *rec.ReplicaNodeID, *rec.ReplicaPath, err)
+			}
+		}
+	}
+
+	writeJSONError(w, "backup file is not available on parent, source, or replica node", http.StatusNotFound)
 }
 
-func (h *BackupHandler) cleanupOldReplicas(dir string, maxCount int) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-
-	type fileInfo struct {
-		path    string
-		modTime time.Time
-	}
-	var files []fileInfo
-
-	for _, e := range entries {
-		if e.IsDir() || strings.HasSuffix(e.Name(), ".part") {
-			continue
-		}
-		info, err := e.Info()
-		if err == nil {
-			files = append(files, fileInfo{
-				path:    filepath.Join(dir, e.Name()),
-				modTime: info.ModTime(),
-			})
-		}
-	}
-
-	if len(files) <= maxCount {
-		return
-	}
-
-	// Sort newest first
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].modTime.After(files[j].modTime)
-	})
-
-	// Remove older files beyond maxCount
-	for i := maxCount; i < len(files); i++ {
-		_ = os.Remove(files[i].path)
-	}
-}
-
+// GetStorageUsage reports the disk usage of the API host's backup storage. It describes the platform's
+// own server, not a node, so only admins can see it.
 func (h *BackupHandler) GetStorageUsage(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.GetClaims(r.Context())
+	if claims == nil || !checkAdminAccess(r.Context(), h.rbacSvc, claims.UserID) {
+		writeJSONError(w, "forbidden: admin only", http.StatusForbidden)
+		return
+	}
 	usage, err := platform.GetStorageUsage(platform.BackupsDir())
 	if err != nil {
 		writeJSONError(w, "could not inspect storage usage", http.StatusInternalServerError)
@@ -712,23 +628,11 @@ func (h *BackupHandler) GetStorageUsage(w http.ResponseWriter, r *http.Request) 
 	json.NewEncoder(w).Encode(usage)
 }
 
-func resolveAPIURL(r *http.Request) string {
-	if u := os.Getenv("API_PUBLIC_URL"); u != "" {
-		return strings.TrimRight(u, "/")
-	}
-	if u := os.Getenv("API_URL"); u != "" {
-		return strings.TrimRight(u, "/")
-	}
-	if r != nil && r.Host != "" {
-		scheme := "http"
-		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-			scheme = "https"
-		}
-		return fmt.Sprintf("%s://%s", scheme, r.Host)
-	}
-	return "http://localhost:8080"
-}
-
 func strPtr(s string) *string {
 	return &s
+}
+
+// nodePerm returns the route-level node authorization middleware (see requireNodePerm).
+func (h *BackupHandler) nodePerm(perm string) func(http.Handler) http.Handler {
+	return requireNodePerm(func() *identity.RBACService { return h.rbacSvc }, perm)
 }

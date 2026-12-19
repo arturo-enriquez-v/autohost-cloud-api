@@ -5,10 +5,12 @@ package handler
 
 import (
 	"encoding/json"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/go-chi/chi/v5"
@@ -17,6 +19,12 @@ import (
 // AlertEventHandler serves the persisted alert history.
 type AlertEventHandler struct {
 	service *node.AlertEventService
+	access  alertAccess
+}
+
+// SetAlertAccess lets members of shared nodes see those nodes' alerts.
+func (h *AlertEventHandler) SetAlertAccess(rbac *identity.RBACService, nodes *node.NodeService) {
+	h.access = alertAccess{rbac: rbac, nodes: nodes}
 }
 
 func NewAlertEventHandler(service *node.AlertEventService) *AlertEventHandler {
@@ -30,6 +38,9 @@ func (h *AlertEventHandler) Routes() chi.Router {
 	return r
 }
 
+// maxAlertEventsPage caps ?limit= so one request cannot load the whole alert history.
+const maxAlertEventsPage = 200
+
 type listAlertsResponse struct {
 	Events []*node.AlertEvent `json:"events"`
 	Total  int                `json:"total"`
@@ -40,7 +51,7 @@ type listAlertsResponse struct {
 func (h *AlertEventHandler) List(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -48,7 +59,7 @@ func (h *AlertEventHandler) List(w http.ResponseWriter, r *http.Request) {
 	offset := 0
 	if v := r.URL.Query().Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			limit = n
+			limit = min(n, maxAlertEventsPage)
 		}
 	}
 	if v := r.URL.Query().Get("offset"); v != "" {
@@ -75,9 +86,10 @@ func (h *AlertEventHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	filter.VisibleNodeIDs = h.access.visibleNodeIDs(r.Context(), claims.UserID)
 	events, total, err := h.service.ListFiltered(claims.UserID, filter, limit, offset)
 	if err != nil {
-		http.Error(w, "could not fetch alert events", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not fetch alert events")
 		return
 	}
 

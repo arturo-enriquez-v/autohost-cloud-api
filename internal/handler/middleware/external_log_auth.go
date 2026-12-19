@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 )
 
 type externalLogCtxKey int
@@ -34,13 +35,14 @@ func ExternalLogAuth(service *node.ExternalLogService) func(http.Handler) http.H
 			}
 
 			if raw == "" {
-				http.Error(w, `{"error":"missing authorization token or X-API-Key header"}`, http.StatusUnauthorized)
+				response.RespondError(w, http.StatusUnauthorized, "missing authorization token or X-API-Key header")
 				return
 			}
 
 			token, err := service.AuthenticateToken(r.Context(), raw)
 			if err != nil {
-				http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusUnauthorized)
+				// AuthenticateToken's errors are fixed messages ("invalid or expired token"...).
+				response.RespondError(w, http.StatusUnauthorized, err.Error())
 				return
 			}
 

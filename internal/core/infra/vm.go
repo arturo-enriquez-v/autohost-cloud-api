@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -21,10 +19,12 @@ import (
 )
 
 var (
-	ErrVMNotFound      = errors.New("vm not found")
-	ErrVMAlreadyExists = errors.New("vm with this name already exists on host")
-	ErrVMInvalidSpecs  = errors.New("invalid vm specifications")
-	ErrVMUnauthorized  = errors.New("unauthorized")
+	ErrVMNotFound          = errors.New("vm not found")
+	ErrVMAlreadyExists     = errors.New("vm with this name already exists on host")
+	ErrVMInvalidSpecs      = errors.New("invalid vm specifications")
+	ErrVMUnauthorized      = errors.New("unauthorized")
+	ErrHostNodeNotFound    = errors.New("host node not found")
+	ErrVMUnsupportedAction = errors.New("unsupported action")
 
 	// Backward compatibility aliases
 	ErrNotFound      = ErrVMNotFound
@@ -38,12 +38,27 @@ var validVMName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 type VMStatus string
 
 const (
-	StatusCreating  VMStatus = "creating"
-	StatusRunning   VMStatus = "running"
-	StatusStopped   VMStatus = "stopped"
-	StatusError     VMStatus = "error"
-	StatusDestroyed VMStatus = "destroyed"
+	StatusCreating VMStatus = "creating" // vm.create job sent to the host
+	// The host created the VM; the guest is booting, installing the agent and enrolling.
+	StatusProvisioning VMStatus = "provisioning"
+	StatusRunning      VMStatus = "running"
+	StatusStarting     VMStatus = "starting" // vm.start job sent, waiting for the host
+	StatusStopping     VMStatus = "stopping" // vm.stop job sent, waiting for the host
+	StatusStopped      VMStatus = "stopped"
+	StatusError        VMStatus = "error"
+	StatusDestroyed    VMStatus = "destroyed"
 )
+
+// ProvisioningTimeout is how long a created VM may take to enroll its agent before it is shown as failed.
+const ProvisioningTimeout = 30 * time.Minute
+
+// VMEnrollTokenTTL is how long the token baked into a new VM's cloud-init can enroll it. It is single
+// use; the TTL only matters for VMs that never enroll. It covers the image download plus
+// ProvisioningTimeout, so a slow VM marked as failed can still enroll (and become running) for a while.
+const VMEnrollTokenTTL = 2 * time.Hour
+
+// ErrMsgEnrollTimeout explains a VM that never enrolled.
+const ErrMsgEnrollTimeout = "the VM was created but its agent did not enroll within 30 minutes: check cloud-init in the VM console (the VM must reach the API URL)"
 
 type VM struct {
 	ID            string    `db:"id"               json:"id"`
@@ -95,6 +110,7 @@ type VMService struct {
 	enrollSvc  *node.EnrollmentService
 	jobService *jobs.JobService
 	dispatcher VMDispatcher
+	now        func() time.Time
 }
 
 func NewVMService(
@@ -110,6 +126,7 @@ func NewVMService(
 		enrollSvc:  enrollSvc,
 		jobService: jobService,
 		dispatcher: dispatcher,
+		now:        time.Now,
 	}
 }
 
@@ -124,7 +141,7 @@ func (s *VMService) CreateVM(ctx context.Context, hostNodeID, userID string, req
 	// 1. Verify host node exists and belongs to the caller
 	hostNode, err := s.nodeRepo.FindByID(hostNodeID)
 	if err != nil || hostNode == nil {
-		return nil, errors.New("host node not found")
+		return nil, ErrHostNodeNotFound
 	}
 	if hostNode.OwnerID == nil || *hostNode.OwnerID != userID {
 		return nil, ErrVMUnauthorized
@@ -180,7 +197,7 @@ func (s *VMService) CreateVM(ctx context.Context, hostNodeID, userID string, req
 		return nil, fmt.Errorf("generate enroll token: %w", err)
 	}
 
-	expiresAt := time.Now().Add(24 * time.Hour)
+	expiresAt := time.Now().Add(VMEnrollTokenTTL)
 	if err := s.enrollSvc.CreateEnrollToken(hash, userID, expiresAt); err != nil {
 		return nil, fmt.Errorf("save enroll token: %w", err)
 	}
@@ -204,25 +221,7 @@ func (s *VMService) CreateVM(ctx context.Context, hostNodeID, userID string, req
 	}
 
 	// 6. Create job and dispatch vm.create to host node
-	apiURL := os.Getenv("API_PUBLIC_URL")
-	if apiURL == "" {
-		apiURL = os.Getenv("API_URL")
-	}
-	if apiURL == "" || strings.Contains(apiURL, "localhost") || strings.Contains(apiURL, "127.0.0.1") {
-		// Attempt to resolve outbound host IP so remote hypervisors & guest VMs can reach this API
-		if conn, err := net.Dial("udp", "8.8.8.8:80"); err == nil {
-			localAddr := conn.LocalAddr().(*net.UDPAddr)
-			conn.Close()
-			port := os.Getenv("PORT")
-			if port == "" {
-				port = "8080"
-			}
-			apiURL = fmt.Sprintf("http://%s:%s", localAddr.IP.String(), port)
-		}
-	}
-	if apiURL == "" {
-		apiURL = "http://localhost:8080"
-	}
+	apiURL := s.guestAPIURL()
 
 	params := map[string]any{
 		"vm_id":         created.ID,
@@ -253,6 +252,26 @@ func (s *VMService) CreateVM(ctx context.Context, hostNodeID, userID string, req
 }
 
 // ActionVM runs a lifecycle action (start, stop, reboot, destroy) against a VM.
+// guestAPIURL is the API URL the guest VM enrolls against: the same one suggested to any new node
+// (API_PUBLIC_URL, then the local node's VPN or LAN address, then NEXT_PUBLIC_API_URL). It is empty when
+// none is known, and the host agent then uses the api_url from its own config, which it already reaches.
+// The outbound interface's address is not used: inside Docker it is the container's, unreachable from
+// the guest.
+func (s *VMService) guestAPIURL() string {
+	var localIPs []string
+	if local, err := s.nodeRepo.FindLocalNode(); err == nil && local != nil {
+		if local.IPVPN != nil {
+			localIPs = append(localIPs, *local.IPVPN)
+		}
+		localIPs = append(localIPs, local.IPLocal)
+	}
+	u := platform.AgentAPIURL(localIPs, "")
+	if strings.Contains(u, "localhost") || strings.Contains(u, "127.0.0.1") {
+		return ""
+	}
+	return u
+}
+
 func (s *VMService) ActionVM(ctx context.Context, vmID, userID, action string) error {
 	v, err := s.repo.GetByID(ctx, vmID)
 	if err != nil {
@@ -266,7 +285,7 @@ func (s *VMService) ActionVM(ctx context.Context, vmID, userID, action string) e
 	switch action {
 	case "start", "stop", "reboot", "destroy":
 	default:
-		return fmt.Errorf("unsupported action %q", action)
+		return fmt.Errorf("%w %q", ErrVMUnsupportedAction, action)
 	}
 
 	commandName := fmt.Sprintf("vm.%s.%s", action, v.Name)
@@ -279,30 +298,57 @@ func (s *VMService) ActionVM(ctx context.Context, vmID, userID, action string) e
 	}
 
 	if action == "destroy" {
-		return s.repo.Delete(ctx, vmID)
+		if err := s.repo.Delete(ctx, vmID); err != nil {
+			return err
+		}
+		if v.NodeID != nil && *v.NodeID != "" && s.nodeRepo != nil {
+			if err := s.nodeRepo.Delete(*v.NodeID); err != nil {
+				log.Printf("[VM Service] delete child node %s for destroyed vm %s: %v", *v.NodeID, vmID, err)
+			}
+		}
+		return nil
 	}
 
+	// The job result sets the final status (or restores the previous one if it fails).
 	if action == "start" {
-		v.Status = string(StatusRunning)
+		v.Status = string(StatusStarting)
 		_, _ = s.repo.Update(ctx, v)
 	} else if action == "stop" {
-		v.Status = string(StatusStopped)
+		v.Status = string(StatusStopping)
 		_, _ = s.repo.Update(ctx, v)
 	}
 
 	return nil
 }
 
+// expireProvisioning marks a VM that has been provisioning for longer than ProvisioningTimeout as failed.
+func (s *VMService) expireProvisioning(ctx context.Context, v *VM) {
+	if v == nil || v.Status != string(StatusProvisioning) || s.now().Sub(v.UpdatedAt) < ProvisioningTimeout {
+		return
+	}
+	v.Status = string(StatusError)
+	v.ErrorMessage = ErrMsgEnrollTimeout
+	if updated, err := s.repo.Update(ctx, v); err != nil {
+		log.Printf("[VM Service] mark vm %s as failed to enroll: %v", v.ID, err)
+	} else if updated != nil {
+		*v = *updated
+	}
+}
+
 // ListByHost returns all VMs created on the given host node.
 func (s *VMService) ListByHost(ctx context.Context, hostNodeID, userID string) ([]*VM, error) {
 	hostNode, err := s.nodeRepo.FindByID(hostNodeID)
 	if err != nil || hostNode == nil {
-		return nil, errors.New("host node not found")
+		return nil, ErrHostNodeNotFound
 	}
 	if hostNode.OwnerID == nil || *hostNode.OwnerID != userID {
 		return nil, ErrVMUnauthorized
 	}
-	return s.repo.ListByHost(ctx, hostNodeID)
+	vms, err := s.repo.ListByHost(ctx, hostNodeID)
+	for _, v := range vms {
+		s.expireProvisioning(ctx, v)
+	}
+	return vms, err
 }
 
 // GetByID returns the details of a specific VM.
@@ -314,5 +360,25 @@ func (s *VMService) GetByID(ctx context.Context, vmID, userID string) (*VM, erro
 	if v.OwnerID != userID {
 		return nil, ErrVMUnauthorized
 	}
+	s.expireProvisioning(ctx, v)
 	return v, nil
+}
+
+// GetByIDUnchecked returns the VM record without OwnerID check (for RBAC-evaluated callers).
+func (s *VMService) GetByIDUnchecked(ctx context.Context, vmID string) (*VM, error) {
+	v, err := s.repo.GetByID(ctx, vmID)
+	if err == nil {
+		s.expireProvisioning(ctx, v)
+	}
+	return v, err
+}
+
+// ResolveHostOwnerID returns the OwnerID of a host node so RBAC-authorized members can operate on host VMs.
+func (s *VMService) ResolveHostOwnerID(hostNodeID, fallbackUserID string) string {
+	if s.nodeRepo != nil {
+		if n, err := s.nodeRepo.FindByID(hostNodeID); err == nil && n != nil && n.OwnerID != nil && *n.OwnerID != "" {
+			return *n.OwnerID
+		}
+	}
+	return fallbackUserID
 }

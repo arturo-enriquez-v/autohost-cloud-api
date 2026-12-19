@@ -28,7 +28,7 @@ func main() {
 	}
 
 	var invocations []any
-	invocations = append(invocations, func(_ *node.LocalNodeBootstrapper) {})
+	invocations = append(invocations, func(_ *node.LocalNodeBootstrapper) {}, app.WireBackupReplication, app.WireAppMigrations, app.WireDBReplication)
 
 	switch mode {
 	case "http", "api":
@@ -39,8 +39,9 @@ func main() {
 			invocations = append(invocations,
 				server.StartScheduler,
 				server.StartReportScheduler,
-				server.StartDiagnosticCleanupScheduler,
+				server.StartCleanupScheduler,
 				server.StartAutoscalerScheduler,
+				server.StartBackupScheduler,
 			)
 		}
 
@@ -53,8 +54,9 @@ func main() {
 		invocations = append(invocations,
 			server.StartScheduler,
 			server.StartReportScheduler,
-			server.StartDiagnosticCleanupScheduler,
+			server.StartCleanupScheduler,
 			server.StartAutoscalerScheduler,
+			server.StartBackupScheduler,
 		)
 
 	default: // "all"
@@ -64,8 +66,9 @@ func main() {
 			server.StartGRPCServer,
 			server.StartScheduler,
 			server.StartReportScheduler,
-			server.StartDiagnosticCleanupScheduler,
+			server.StartCleanupScheduler,
 			server.StartAutoscalerScheduler,
+			server.StartBackupScheduler,
 		)
 	}
 

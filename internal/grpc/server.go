@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/apps"
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
@@ -21,6 +23,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
 	"github.com/arturo/autohost-cloud-api/internal/core/network"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
+	"github.com/arturo/autohost-cloud-api/internal/events"
 	pb "github.com/arturo/autohost-cloud-api/internal/grpc/nodepb"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
 )
@@ -29,10 +32,13 @@ import (
 type NodeAgentServer struct {
 	pb.UnimplementedNodeAgentServiceServer
 
-	authSvc            *identity.AuthService
-	notificationSvc    *identity.NotificationService
-	serviceMonitorSvc  *apps.ServiceMonitorService
-	alertSvc           *node.NodeAlertService
+	authSvc           *identity.AuthService
+	notificationSvc   *identity.NotificationService
+	serviceMonitorSvc *apps.ServiceMonitorService
+	alertSvc          *node.NodeAlertService
+	// monitorResultMu handles one health check result per monitor at a time: each comes in its own
+	// goroutine and is compared with the monitor's stored state.
+	monitorResultMu    keyedMutex
 	alertEventSvc      *node.AlertEventService
 	marketplaceRepo    apps.MarketplaceRepository
 	tokenSvc           *node.NodeTokenService
@@ -45,14 +51,19 @@ type NodeAgentServer struct {
 	logDiagnosticSvc   *node.LogDiagnosticService
 	networkStatSvc     *network.NetworkStatService
 	vmRepo             infra.VMRepository
+	events             *events.Bus // change notifications for the panel's event stream; nil drops them
 
 	registry        *streamRegistry
 	logs            *logBroker
 	metricBroker    *metricBroker
 	containerBroker *containerBroker
+	terminalBroker  *terminalBroker
 
 	networkStatsMu      sync.Mutex
 	networkStatsPending map[string]chan *networkStatsResponse
+
+	fileOpsMu      sync.Mutex
+	fileOpsPending map[string]chan *pb.FileOperationResponsePayload
 
 	// metricPersistMu guards metricLastPersist to throttle DB writes.
 	metricPersistMu   sync.Mutex
@@ -62,6 +73,17 @@ type NodeAgentServer struct {
 
 	// hypervisorInfo caches the latest HypervisorInfo per node (nodeID -> *HypervisorInfo).
 	hypervisorInfo sync.Map
+
+	// jobResultHooks run after a job result is stored (OnJobResult). Registered at startup only.
+	jobResultHooks []JobResultHook
+}
+
+// JobResultHook is told about every job result a node reports, after it is stored.
+type JobResultHook func(job *jobs.Job, succeeded bool, output string)
+
+// OnJobResult registers a hook for job results. Call it at startup, before the server receives results.
+func (s *NodeAgentServer) OnJobResult(hook JobResultHook) {
+	s.jobResultHooks = append(s.jobResultHooks, hook)
 }
 
 // NewNodeAgentServer creates a ready-to-register gRPC server.
@@ -83,6 +105,7 @@ func NewNodeAgentServer(
 	networkStatSvc *network.NetworkStatService,
 	redis *redis.Client,
 	vmRepo infra.VMRepository,
+	eventBus *events.Bus,
 ) *NodeAgentServer {
 	reg := newStreamRegistry()
 	s := &NodeAgentServer{
@@ -104,12 +127,15 @@ func NewNodeAgentServer(
 		networkStatSvc:      networkStatSvc,
 		redis:               redis,
 		vmRepo:              vmRepo,
+		events:              eventBus,
 		networkStatsPending: make(map[string]chan *networkStatsResponse),
+		fileOpsPending:      make(map[string]chan *pb.FileOperationResponsePayload),
 		metricBroker:        newMetricBroker(),
 		metricLastPersist:   make(map[string]time.Time),
 	}
 	s.logs = newLogBroker(reg.sendToNode)
 	s.containerBroker = newContainerBroker(reg.sendToNode)
+	s.terminalBroker = newTerminalBroker(reg.sendToNode)
 	if s.redis != nil {
 		go s.listenContainerCommands()
 	}
@@ -171,25 +197,84 @@ func (s *NodeAgentServer) Connect(
 		return err
 	}
 
+	connectedAt := time.Now()
 	ns := &nodeStream{send: make(chan *pb.ServerMessage, 64)}
 	s.registry.register(nodeID, ns)
-	if s.redis != nil {
-		_ = s.redis.Set(context.Background(), fmt.Sprintf("nodes:%s:online", nodeID), "1", 2*time.Minute).Err()
-	}
+	s.markOnline(nodeID)
+	s.publishNodeStatus(nodeID, "online")
 	defer func() {
-		s.registry.unregister(nodeID)
+		s.registry.unregister(nodeID, ns)
 		close(ns.send)
+		if s.terminalBroker != nil {
+			s.terminalBroker.closeAllForNode(nodeID)
+		}
 		if s.redis != nil {
 			_ = s.redis.Del(context.Background(), fmt.Sprintf("nodes:%s:online", nodeID)).Err()
 		}
 		log.Printf("[gRPC] node %s disconnected", nodeID)
+		// Another stream may already have replaced this one (a quick reconnect): only report offline when
+		// none is left.
+		if !s.IsNodeConnected(nodeID) {
+			s.publishNodeStatus(nodeID, "offline")
+		}
 		go s.sendOfflineAlert(nodeID)
 	}()
 
 	log.Printf("[gRPC] node %s connected", nodeID)
+	s.resumeNodeState(nodeID, connectedAt)
 
-	// Re-issue StreamContainers if there are active subscribers waiting.
-	if s.containerBroker.hasSubscribers(nodeID) {
+	// Forward queued ServerMessages to the stream.
+	sendErr := make(chan error, 1)
+	go func() {
+		for msg := range ns.send {
+			if err := stream.Send(msg); err != nil {
+				sendErr <- err
+				return
+			}
+		}
+		sendErr <- nil
+	}()
+
+	// Re-validate the node's enrollment periodically so a long-lived stream is cut shortly after the node
+	// is deleted or its tokens are revoked (the TLS client certificate itself stays valid for a year).
+	const enrollmentRecheckInterval = time.Minute
+	nextEnrollmentCheck := time.Now().Add(enrollmentRecheckInterval)
+
+	for {
+		select {
+		case err := <-sendErr:
+			return err
+		default:
+		}
+
+		in, recvErr := stream.Recv()
+		if recvErr != nil {
+			break
+		}
+
+		if time.Now().After(nextEnrollmentCheck) {
+			nextEnrollmentCheck = time.Now().Add(enrollmentRecheckInterval)
+			active := s.checkEnrollmentUncached(nodeID)
+			enrollmentCache.Store(nodeID, enrollmentCacheEntry{active: active, expiresAt: time.Now().Add(enrollmentCacheTTL)})
+			if !active {
+				log.Printf("[gRPC] closing stream for node %s: node deleted or tokens revoked", nodeID)
+				return status.Error(codes.Unauthenticated, "node enrollment revoked")
+			}
+		}
+
+		s.handleNodeMessage(nodeID, in)
+	}
+
+	return nil
+}
+
+// resumeNodeState restores what a (re)connected node should be doing: the agent drops all streams and
+// health-check loops when it disconnects, and may have missed jobs dispatched while it was offline.
+func (s *NodeAgentServer) resumeNodeState(nodeID string, connectedAt time.Time) {
+	// Re-issue StreamContainers if there are active subscribers waiting, in this process or (with Redis)
+	// behind another API instance.
+	if s.containerBroker.hasSubscribers(nodeID) ||
+		(s.redis != nil && platform.StreamHasListeners(context.Background(), s.redis, platform.ContainerStreamChannel(nodeID))) {
 		if err := s.containerBroker.startStream(nodeID); err != nil {
 			log.Printf("[gRPC] re-start container stream for node %s: %v", nodeID, err)
 		} else {
@@ -239,336 +324,7 @@ func (s *NodeAgentServer) Connect(
 		}
 	}
 
-	// Re-dispatch pending install_app jobs so the agent receives params it may
-	// have missed while it was offline.
-	if pendingJobs, err := s.jobSvc.FindPendingByNodeID(nodeID, jobs.CommandTypeInstallApp); err != nil {
-		log.Printf("[gRPC] list pending install_app jobs for node %s: %v", nodeID, err)
-	} else {
-		for _, j := range pendingJobs {
-			if j.Params == "" {
-				continue // no params to send; skip
-			}
-			if err := s.DispatchJobWithParams(nodeID, j.ID, j.CommandName, j.CommandType, j.Params); err != nil {
-				log.Printf("[gRPC] re-dispatch pending job %s to node %s: %v", j.ID, nodeID, err)
-			} else {
-				log.Printf("[gRPC] re-dispatched pending job %s (%s) to reconnected node %s", j.ID, j.CommandName, nodeID)
-			}
-		}
-	}
-
-	// Forward queued ServerMessages to the stream.
-	sendErr := make(chan error, 1)
-	go func() {
-		for msg := range ns.send {
-			if err := stream.Send(msg); err != nil {
-				sendErr <- err
-				return
-			}
-		}
-		sendErr <- nil
-	}()
-
-	for {
-		select {
-		case err := <-sendErr:
-			return err
-		default:
-		}
-
-		in, recvErr := stream.Recv()
-		if recvErr != nil {
-			break
-		}
-
-		switch p := in.Payload.(type) {
-		case *pb.NodeMessage_JobResult:
-			r := p.JobResult
-			jobStatus := jobs.JobStatus(pbJobStatus(r.GetStatus()))
-			if err := s.jobSvc.UpdateResult(
-				r.GetJobId(),
-				jobStatus,
-				r.GetOutput(),
-				r.GetError(),
-			); err != nil {
-				log.Printf("[gRPC] update job %s: %v", r.GetJobId(), err)
-			} else {
-				log.Printf("[gRPC] job %s -> %s (node %s)", r.GetJobId(), r.GetStatus(), nodeID)
-			}
-
-			// Broadcast job completion to Redis for decoupled consumers
-			if s.redis != nil {
-				resData, _ := json.Marshal(map[string]any{
-					"job_id":  r.GetJobId(),
-					"node_id": nodeID,
-					"status":  string(jobStatus),
-					"output":  r.GetOutput(),
-					"error":   r.GetError(),
-				})
-				_ = s.redis.Publish(context.Background(), fmt.Sprintf("nodes:%s:jobs:result", nodeID), resData).Err()
-				_ = s.redis.Publish(context.Background(), fmt.Sprintf("jobs:%s:result", r.GetJobId()), resData).Err()
-			}
-
-			// Update backup_records if this job belongs to a backup/restore operation
-			if s.backupSvc != nil {
-				var outputData struct {
-					S3Key         string `json:"s3_key"`
-					LocalPath     string `json:"local_path"`
-					ParentPath    string `json:"parent_path"`
-					FileSizeBytes int64  `json:"file_size_bytes"`
-				}
-				_ = json.Unmarshal([]byte(r.GetOutput()), &outputData)
-
-				var errMsg *string
-				if r.GetError() != "" {
-					e := r.GetError()
-					errMsg = &e
-				}
-				statusStr := "completed"
-				if jobStatus != jobs.StatusCompleted {
-					statusStr = "failed"
-				}
-				if err := s.backupSvc.UpdateRecordByJobID(r.GetJobId(), statusStr, outputData.S3Key, outputData.LocalPath, outputData.ParentPath, outputData.FileSizeBytes, errMsg); err != nil {
-					log.Printf("[gRPC] update backup record for job %s: %v", r.GetJobId(), err)
-				} else {
-					log.Printf("[gRPC] backup record updated for job %s -> %s", r.GetJobId(), statusStr)
-				}
-			}
-
-			// Sync marketplace_apps status when an install job finishes.
-			if s.marketplaceRepo != nil {
-				if mApp, err := s.marketplaceRepo.FindByJobID(r.GetJobId()); err == nil {
-					var appStatus apps.AppStatus
-					if jobStatus == jobs.StatusCompleted {
-						appStatus = apps.StatusRunning
-					} else {
-						appStatus = apps.StatusFailed
-					}
-					if err := s.marketplaceRepo.UpdateStatus(mApp.ID, appStatus); err != nil {
-						log.Printf("[gRPC] update marketplace app %s status: %v", mApp.ID, err)
-					}
-				}
-			}
-
-			// Sync VM status when a vm.* job finishes.
-			if s.vmRepo != nil {
-				if j, err := s.jobSvc.GetByID(r.GetJobId()); err == nil && j != nil {
-					if j.CommandName == "vm.create" {
-						var p struct {
-							VMID string `json:"vm_id"`
-						}
-						if err := json.Unmarshal([]byte(j.Params), &p); err == nil && p.VMID != "" {
-							if targetVM, err := s.vmRepo.GetByID(context.Background(), p.VMID); err == nil && targetVM != nil {
-								if jobStatus != jobs.StatusCompleted {
-									targetVM.Status = string(infra.StatusError)
-									targetVM.ErrorMessage = r.GetError()
-									if _, err := s.vmRepo.Update(context.Background(), targetVM); err != nil {
-										log.Printf("[gRPC] update vm %s status to error: %v", targetVM.ID, err)
-									} else {
-										log.Printf("[gRPC] updated vm %s (%s) status to error: %s", targetVM.ID, targetVM.Name, r.GetError())
-									}
-								} else {
-									targetVM.ErrorMessage = ""
-									_, _ = s.vmRepo.Update(context.Background(), targetVM)
-								}
-							}
-						}
-					} else if strings.HasPrefix(j.CommandName, "vm.") {
-						parts := strings.Split(j.CommandName, ".")
-						if len(parts) >= 3 {
-							action := parts[1]
-							vmName := parts[2]
-							if targetVM, err := s.vmRepo.GetByHostAndName(context.Background(), nodeID, vmName); err == nil && targetVM != nil {
-								if jobStatus != jobs.StatusCompleted {
-									targetVM.ErrorMessage = r.GetError()
-									if action == "start" {
-										targetVM.Status = string(infra.StatusStopped)
-									}
-									_, _ = s.vmRepo.Update(context.Background(), targetVM)
-								} else {
-									targetVM.ErrorMessage = ""
-									if action == "start" {
-										targetVM.Status = string(infra.StatusRunning)
-									} else if action == "stop" {
-										targetVM.Status = string(infra.StatusStopped)
-									}
-									_, _ = s.vmRepo.Update(context.Background(), targetVM)
-								}
-							}
-						}
-					}
-				}
-			}
-
-		case *pb.NodeMessage_Heartbeat:
-			if s.redis != nil {
-				_ = s.redis.Set(context.Background(), fmt.Sprintf("nodes:%s:online", nodeID), "1", 2*time.Minute).Err()
-			}
-			if err := s.nodeSvc.UpdateLastSeen(nodeID); err != nil {
-				log.Printf("[gRPC] update last_seen for node %s: %v", nodeID, err)
-			} else {
-				log.Printf("[gRPC] heartbeat from node %s", p.Heartbeat.GetNodeId())
-			}
-
-		case *pb.NodeMessage_Metric:
-			m := p.Metric
-			if s.redis != nil {
-				_ = s.redis.Set(context.Background(), fmt.Sprintf("nodes:%s:online", nodeID), "1", 2*time.Minute).Err()
-			}
-			// Fan-out to live SSE subscribers immediately — zero DB cost.
-			s.metricBroker.fanOut(nodeID, m)
-
-			// Publish to Redis for distributed subscribers (e.g. Cloud Run REST API).
-			if s.redis != nil {
-				payload := map[string]any{
-					"cpu_usage_percent":    m.GetCpuUsagePercent(),
-					"ram_total_bytes":      m.GetRamTotalBytes(),
-					"ram_used_bytes":       m.GetRamUsedBytes(),
-					"ram_available_bytes":  m.GetRamAvailableBytes(),
-					"ram_usage_percent":    m.GetRamUsagePercent(),
-					"disk_total_bytes":     m.GetDiskTotalBytes(),
-					"disk_used_bytes":      m.GetDiskUsedBytes(),
-					"disk_available_bytes": m.GetDiskAvailableBytes(),
-					"disk_usage_percent":   m.GetDiskUsagePercent(),
-					"uptime_seconds":       m.GetUptimeSeconds(),
-					"cpu_temp_celsius":     m.GetCpuTempCelsius(),
-					"collected_at":         time.Now().UTC().Format(time.RFC3339),
-				}
-				if data, err := json.Marshal(payload); err == nil {
-					_ = s.redis.Publish(context.Background(), fmt.Sprintf("nodes:%s:metrics", nodeID), data).Err()
-				}
-			}
-
-			// Persist to DB at most once per minute to keep write volume low.
-			if s.shouldPersistMetric(nodeID) {
-				req := &node.CreateNodeMetricRequest{
-					NodeID:               nodeID,
-					CPUUsagePercent:      float64(m.GetCpuUsagePercent()),
-					MemoryTotalBytes:     int64(m.GetRamTotalBytes()),
-					MemoryUsedBytes:      int64(m.GetRamUsedBytes()),
-					MemoryAvailableBytes: int64(m.GetRamAvailableBytes()),
-					MemoryUsagePercent:   float64(m.GetRamUsagePercent()),
-					DiskTotalBytes:       int64(m.GetDiskTotalBytes()),
-					DiskUsedBytes:        int64(m.GetDiskUsedBytes()),
-					DiskAvailableBytes:   int64(m.GetDiskAvailableBytes()),
-					DiskUsagePercent:     float64(m.GetDiskUsagePercent()),
-					CPUTempCelsius:       float64(m.GetCpuTempCelsius()),
-					CollectedAt:          time.Now(),
-				}
-				if _, err := s.metricSvc.StoreNodeMetric(req); err != nil {
-					log.Printf("[gRPC] store metrics for node %s: %v", nodeID, err)
-				}
-				// Piggyback last_seen update on the same throttled window.
-				if err := s.nodeSvc.UpdateLastSeen(nodeID); err != nil {
-					log.Printf("[gRPC] update last_seen (metric) for node %s: %v", nodeID, err)
-				}
-				// Check alert thresholds asynchronously; never block the stream.
-				go s.checkThresholdAlerts(nodeID, req)
-			}
-
-		case *pb.NodeMessage_LogEntry:
-			s.logs.fanOut(nodeID, p.LogEntry)
-			if s.redis != nil && p.LogEntry != nil {
-				entry := map[string]any{
-					"timestamp_us": p.LogEntry.GetTimestampUs(),
-					"unit":         p.LogEntry.GetUnit(),
-					"message":      p.LogEntry.GetMessage(),
-				}
-				if data, err := json.Marshal(entry); err == nil {
-					_ = s.redis.Publish(context.Background(), fmt.Sprintf("nodes:%s:logs", nodeID), data).Err()
-				}
-			}
-
-		case *pb.NodeMessage_HypervisorInfo:
-			s.storeHypervisorInfo(nodeID, p.HypervisorInfo)
-
-		case *pb.NodeMessage_ContainerList:
-			s.containerBroker.fanOut(nodeID, p.ContainerList)
-			if s.redis != nil && p.ContainerList != nil {
-				type sseContainerInfo struct {
-					ID      string `json:"id"`
-					Name    string `json:"name"`
-					Image   string `json:"image"`
-					State   string `json:"state"`
-					Status  string `json:"status"`
-					CPU     string `json:"cpu,omitempty"`
-					Mem     string `json:"mem,omitempty"`
-					MemPerc string `json:"memPerc,omitempty"`
-				}
-				type sseContainerList struct {
-					Containers []sseContainerInfo `json:"containers"`
-					Error      string             `json:"error,omitempty"`
-				}
-				list := sseContainerList{
-					Error:      p.ContainerList.GetError(),
-					Containers: make([]sseContainerInfo, 0, len(p.ContainerList.GetContainers())),
-				}
-				for _, c := range p.ContainerList.GetContainers() {
-					list.Containers = append(list.Containers, sseContainerInfo{
-						ID:      c.GetId(),
-						Name:    c.GetName(),
-						Image:   c.GetImage(),
-						State:   c.GetState(),
-						Status:  c.GetStatus(),
-						CPU:     c.GetCpu(),
-						Mem:     c.GetMem(),
-						MemPerc: c.GetMemPerc(),
-					})
-				}
-				if data, err := json.Marshal(list); err == nil {
-					_ = s.redis.Set(context.Background(), fmt.Sprintf("nodes:%s:containers:latest", nodeID), data, 10*time.Minute).Err()
-					_ = s.redis.Publish(context.Background(), fmt.Sprintf("nodes:%s:containers", nodeID), data).Err()
-				}
-			}
-			if s.containerMetricSvc != nil && p.ContainerList != nil && len(p.ContainerList.Containers) > 0 {
-				var items []node.ContainerSnapshotItem
-				for _, c := range p.ContainerList.Containers {
-					items = append(items, node.ContainerSnapshotItem{
-						ID:      c.Id,
-						Name:    c.Name,
-						State:   c.State,
-						Status:  c.Status,
-						CPU:     c.Cpu,
-						Mem:     c.Mem,
-						MemPerc: c.MemPerc,
-					})
-				}
-				go func() {
-					if err := s.containerMetricSvc.ProcessSnapshot(nodeID, items); err != nil {
-						log.Printf("[gRPC] store container metrics for node %s: %v", nodeID, err)
-					}
-				}()
-			}
-
-		case *pb.NodeMessage_HealthResult:
-			go s.handleHealthCheckResult(nodeID, p.HealthResult)
-
-		case *pb.NodeMessage_LogDiagnostic:
-			go s.handleLogDiagnosticResult(nodeID, p.LogDiagnostic)
-
-		case *pb.NodeMessage_NetworkStats:
-			go s.handleNetworkStatsResult(nodeID, p.NetworkStats)
-
-		default:
-			log.Printf("[gRPC] unknown payload from node %s", nodeID)
-		}
-	}
-
-	return nil
-}
-
-// ---- ReportMetrics (kept for backward compat — unary) -----------------------
-
-func (s *NodeAgentServer) ReportMetrics(
-	ctx context.Context,
-	req *pb.MetricRequest,
-) (*pb.MetricResponse, error) {
-	nodeID, err := s.nodeIDFromCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	log.Printf("[gRPC] ReportMetrics from node %s: CPU %.2f%%", nodeID, req.GetCpuUsagePercent())
-	return &pb.MetricResponse{Success: true}, nil
+	s.resumePendingJobs(nodeID, connectedAt)
 }
 
 // ---- Live metrics SSE subscription -----------------------------------------
@@ -597,56 +353,13 @@ func (s *NodeAgentServer) SubscribeToNodeMetrics(nodeID string) (<-chan *pb.Metr
 
 // ---- Health Check helpers ---------------------------------------------------
 
-// SendHealthCheckConfig pushes a monitor configuration to a connected agent.
-func (s *NodeAgentServer) SendHealthCheckConfig(nodeID string, m *apps.ServiceMonitor) {
-	if s == nil || s.registry == nil {
-		return
-	}
-	msg := &pb.ServerMessage{
-		Payload: &pb.ServerMessage_ConfigureHealthCheck{
-			ConfigureHealthCheck: &pb.ConfigureHealthCheckPayload{
-				MonitorId:          m.ID,
-				ServiceName:        m.ServiceName,
-				CheckType:          m.CheckType,
-				HttpUrl:            m.HTTPURL,
-				HttpExpectedStatus: int32(m.HTTPExpectedStatus),
-				TcpHost:            m.TCPHost,
-				TcpPort:            int32(m.TCPPort),
-				IntervalSeconds:    int32(m.IntervalSeconds),
-				FailureThreshold:   int32(m.FailureThreshold),
-				Enabled:            m.Enabled,
-				AutoHealConfig:     string(m.AutoHealConfig),
-				AutoHealState:      string(m.AutoHealState),
-			},
-		},
-	}
-	if err := s.registry.sendToNode(nodeID, msg); err != nil {
-		log.Printf("[gRPC] SendHealthCheckConfig node %s monitor %s: %v", nodeID, m.ID, err)
-	}
-}
-
-// StopHealthCheck tells a connected agent to remove the given monitor.
-func (s *NodeAgentServer) StopHealthCheck(nodeID, monitorID string) {
-	if s == nil || s.registry == nil {
-		return
-	}
-	msg := &pb.ServerMessage{
-		Payload: &pb.ServerMessage_StopHealthCheck{
-			StopHealthCheck: &pb.StopHealthCheckPayload{
-				MonitorId: monitorID,
-			},
-		},
-	}
-	if err := s.registry.sendToNode(nodeID, msg); err != nil {
-		log.Printf("[gRPC] StopHealthCheck node %s monitor %s: %v", nodeID, monitorID, err)
-	}
-}
-
 // handleHealthCheckResult persists an incoming health check result from the agent.
 func (s *NodeAgentServer) handleHealthCheckResult(nodeID string, r *pb.HealthCheckResultPayload) {
 	if s.serviceMonitorSvc == nil {
 		return
 	}
+	unlock := s.monitorResultMu.lock(r.GetMonitorId())
+	defer unlock()
 
 	monitor, err := s.serviceMonitorSvc.FindByID(r.GetMonitorId())
 	if err != nil {
@@ -666,58 +379,74 @@ func (s *NodeAgentServer) handleHealthCheckResult(nodeID string, r *pb.HealthChe
 
 	if err := s.serviceMonitorSvc.UpdateStatus(monitor.ID, newStatus, int(r.GetConsecutiveFailures())); err != nil {
 		log.Printf("[gRPC] update service monitor status %s: %v", monitor.ID, err)
+	} else {
+		s.events.Publish(events.Event{Type: events.TypeMonitorUpdated, NodeID: nodeID, Data: map[string]any{
+			"monitor_id":           monitor.ID,
+			"status":               newStatus,
+			"consecutive_failures": int(r.GetConsecutiveFailures()),
+			"latency_ms":           int(r.GetLatencyMs()),
+			"message":              r.GetMessage(),
+			"checked_at":           time.Now().UTC().Format(time.RFC3339),
+		}})
 	}
 
 	if autoHealStateStr := r.GetAutoHealState(); autoHealStateStr != "" && autoHealStateStr != "{}" {
 		// Parse old and new state
-		var oldState identity.AutoHealState
+		// What auto-heal did, compared with the state stored from the previous result. The history and the
+		// email use the same event.
+		ev := apps.DetectAutoHealEvent(monitor.AutoHealState, json.RawMessage(autoHealStateStr), monitor.AutoHealConfig, time.Now())
+		if ev != nil {
+			ev.MonitorID, ev.NodeID, ev.CheckMessage = monitor.ID, nodeID, r.GetMessage()
+			if err := s.serviceMonitorSvc.RecordAutoHealEvent(ev); err != nil {
+				log.Printf("[gRPC] record auto-heal event %s for monitor %s: %v", ev.Action, monitor.ID, err)
+			}
+		}
+
+		var oldState, newState identity.AutoHealState
+		var cfg identity.AutoHealConfig
 		if len(monitor.AutoHealState) > 0 && string(monitor.AutoHealState) != "{}" && string(monitor.AutoHealState) != "null" {
 			_ = json.Unmarshal(monitor.AutoHealState, &oldState)
 		}
-
-		var newState identity.AutoHealState
-		if err := json.Unmarshal([]byte(autoHealStateStr), &newState); err == nil {
-			var cfg identity.AutoHealConfig
-			if len(monitor.AutoHealConfig) > 0 && string(monitor.AutoHealConfig) != "{}" && string(monitor.AutoHealConfig) != "null" {
-				_ = json.Unmarshal(monitor.AutoHealConfig, &cfg)
-			}
-
-			if cfg.Enabled && s.notificationSvc != nil {
-				go func() {
-					recipient := ""
-					if s.authSvc != nil {
-						if u, err := s.authSvc.GetByID(monitor.UserID); err == nil && u != nil {
-							recipient = u.Email
+		if len(monitor.AutoHealConfig) > 0 && string(monitor.AutoHealConfig) != "{}" && string(monitor.AutoHealConfig) != "null" {
+			_ = json.Unmarshal(monitor.AutoHealConfig, &cfg)
+		}
+		if ev != nil && cfg.Enabled && s.notificationSvc != nil && json.Unmarshal([]byte(autoHealStateStr), &newState) == nil {
+			go func() {
+				recipient := ""
+				if s.authSvc != nil {
+					if u, err := s.authSvc.GetByID(monitor.UserID); err == nil && u != nil {
+						recipient = u.Email
+					}
+				}
+				nodeHostname := ""
+				nodeIP := ""
+				if s.nodeSvc != nil {
+					if n, err := s.nodeSvc.GetByID(nodeID); err == nil && n != nil {
+						nodeHostname = n.Hostname
+						nodeIP = n.IPLocal
+						if n.IPVPN != nil && *n.IPVPN != "" {
+							nodeIP = *n.IPVPN
 						}
 					}
-					nodeHostname := ""
-					nodeIP := ""
-					if s.nodeSvc != nil {
-						if n, err := s.nodeSvc.GetByID(nodeID); err == nil && n != nil {
-							nodeHostname = n.Hostname
-							nodeIP = n.IPLocal
-							if n.IPVPN != nil && *n.IPVPN != "" {
-								nodeIP = *n.IPVPN
-							}
-						}
-					}
+				}
 
-					s.notificationSvc.SendAutoHealTransitionAlert(context.Background(), identity.AutoHealAlertContext{
-						Recipient:    recipient,
-						NodeID:       nodeID,
-						NodeHostname: nodeHostname,
-						NodeIP:       nodeIP,
-						MonitorID:    monitor.ID,
-						ServiceName:  monitor.ServiceName,
-						CheckType:    monitor.CheckType,
-						Config:       cfg,
-						OldState:     oldState,
-						NewState:     newState,
-						LastMessage:  r.GetMessage(),
-						LatencyMs:    int(r.GetLatencyMs()),
-					})
-				}()
-			}
+				s.notificationSvc.SendAutoHealTransitionAlert(context.Background(), identity.AutoHealAlertContext{
+					Recipient:    recipient,
+					NodeID:       nodeID,
+					NodeHostname: nodeHostname,
+					NodeIP:       nodeIP,
+					MonitorID:    monitor.ID,
+					ServiceName:  monitor.ServiceName,
+					CheckType:    monitor.CheckType,
+					Config:       cfg,
+					OldState:     oldState,
+					NewState:     newState,
+					LastMessage:  r.GetMessage(),
+					LatencyMs:    int(r.GetLatencyMs()),
+					Event:        ev.Action,
+					Attempt:      ev.Attempt,
+				})
+			}()
 		}
 
 		if err := s.serviceMonitorSvc.UpdateAutoHealState(monitor.ID, json.RawMessage(autoHealStateStr)); err != nil {
@@ -738,28 +467,45 @@ func (s *NodeAgentServer) handleHealthCheckResult(nodeID string, r *pb.HealthChe
 		log.Printf("[gRPC] record health event monitor %s: %v", monitor.ID, err)
 	}
 
-	// Send Telegram alert on state transition to down.
-	if newStatus == apps.StatusDown && monitor.NotifyTelegram {
-		go s.sendServiceDownAlert(nodeID, monitor)
+	// The agent reports every check while the service stays down; alert only when it goes down.
+	if monitor.NotifyTelegram && wentDown(monitor.Status, newStatus) {
+		go s.sendServiceDownAlert(nodeID, monitor, r.GetMessage())
 	}
 
 	log.Printf("[gRPC] health check %s (%s): %s latency=%dms",
 		monitor.ServiceName, monitor.ID, r.GetStatus(), r.GetLatencyMs())
 }
 
+// wentDown reports whether a monitor moved into the down status with this check.
+func wentDown(previous, current string) bool {
+	return current == apps.StatusDown && previous != apps.StatusDown
+}
+
 // sendServiceDownAlert sends a Telegram notification when a service goes down.
-func (s *NodeAgentServer) sendServiceDownAlert(nodeID string, monitor *apps.ServiceMonitor) {
+func (s *NodeAgentServer) sendServiceDownAlert(nodeID string, monitor *apps.ServiceMonitor, detail string) {
+	if s.alertSvc == nil {
+		return
+	}
 	alert, err := s.alertSvc.FindByNodeID(nodeID)
 	if err != nil || alert.TelegramBotToken == "" || alert.TelegramChatID == "" {
 		return
 	}
-	message := "🔴 Service DOWN: " + monitor.ServiceName + " on node " + nodeID
+	nodeLabel := nodeID
+	if s.nodeSvc != nil {
+		if n, err := s.nodeSvc.GetByID(nodeID); err == nil && n != nil && n.Hostname != "" {
+			nodeLabel = n.Hostname
+		}
+	}
+	message := "🔴 Service DOWN: " + monitor.ServiceName + " on " + nodeLabel
+	if detail != "" {
+		message += "\n" + detail
+	}
 	platform.SendTelegramMessage(alert.TelegramBotToken, alert.TelegramChatID, message) //nolint:errcheck
 }
 
 // listenContainerCommands listens for container/log stream commands and remote jobs published via Redis.
 func (s *NodeAgentServer) listenContainerCommands() {
-	pubsub := s.redis.PSubscribe(context.Background(), "nodes:*:containers:cmd", "nodes:*:jobs:cmd", "nodes:*:logs:cmd")
+	pubsub := s.redis.PSubscribe(context.Background(), "nodes:*:containers:cmd", "nodes:*:jobs:cmd", "nodes:*:logs:cmd", "nodes:*:terminal:cmd", "nodes:*:monitors:cmd")
 	defer pubsub.Close()
 
 	ch := pubsub.Channel()
@@ -784,6 +530,13 @@ func (s *NodeAgentServer) listenContainerCommands() {
 						log.Printf("[gRPC] start container stream for node %s error: %v", targetNodeID, err)
 					}
 				case "stop":
+					// A stop is sent when one viewer leaves; others (another tab, another API instance) may
+					// still be listening to the same node.
+					if platform.StreamHasListeners(context.Background(), s.redis, platform.ContainerStreamChannel(targetNodeID)) ||
+						s.containerBroker.hasSubscribers(targetNodeID) {
+						log.Printf("[gRPC] keeping container stream of node %s: still has listeners", targetNodeID)
+						continue
+					}
 					log.Printf("[gRPC] received container stream stop for node %s via Redis", targetNodeID)
 					if err := s.containerBroker.stopStream(targetNodeID); err != nil {
 						log.Printf("[gRPC] stop container stream for node %s error: %v", targetNodeID, err)
@@ -829,27 +582,32 @@ func (s *NodeAgentServer) listenContainerCommands() {
 				}
 				if err := json.Unmarshal([]byte(msg.Payload), &req); err == nil {
 					log.Printf("[gRPC] received remote job dispatch for node %s (%s) via Redis -> delivering to node", targetNodeID, req.CommandName)
-					ct := pb.CommandType_COMMAND_TYPE_DEFAULT
-					switch jobs.CommandType(req.CommandType) {
-					case jobs.CommandTypeCustom:
-						ct = pb.CommandType_COMMAND_TYPE_CUSTOM
-					case jobs.CommandTypeInstallApp:
-						ct = pb.CommandType_COMMAND_TYPE_INSTALL_APP
-					case jobs.CommandTypeSwarm:
-						ct = pb.CommandType_COMMAND_TYPE_SWARM
-					}
-					serverMsg := &pb.ServerMessage{
-						Payload: &pb.ServerMessage_ExecuteJob{
-							ExecuteJob: &pb.ExecuteJobPayload{
-								JobId:       req.JobID,
-								CommandName: req.CommandName,
-								CommandType: ct,
-								Params:      req.Params,
-							},
-						},
-					}
-					if err := s.SendToNode(targetNodeID, serverMsg); err != nil {
+					if err := s.DispatchJobWithParams(targetNodeID, req.JobID, req.CommandName, jobs.CommandType(req.CommandType), req.Params); err != nil {
 						log.Printf("[gRPC] send job %s to node %s error: %v", req.JobID, targetNodeID, err)
+					}
+				}
+			} else if scope == "monitors" {
+				s.handleMonitorCommand(targetNodeID, msg.Payload)
+			} else if scope == "terminal" {
+				var req struct {
+					Action    string `json:"action"` // "start" | "input" | "resize" | "close"
+					SessionID string `json:"session_id"`
+					Cols      uint32 `json:"cols"`
+					Rows      uint32 `json:"rows"`
+					Shell     string `json:"shell"`
+					Cwd       string `json:"cwd"`
+					Data      []byte `json:"data"`
+				}
+				if err := json.Unmarshal([]byte(msg.Payload), &req); err == nil {
+					switch req.Action {
+					case "start":
+						_, _ = s.StartTerminalSession(targetNodeID, req.SessionID, req.Cols, req.Rows, req.Shell, req.Cwd)
+					case "input":
+						_ = s.SendTerminalInput(targetNodeID, req.SessionID, req.Data)
+					case "resize":
+						_ = s.ResizeTerminalSession(targetNodeID, req.SessionID, req.Cols, req.Rows)
+					case "close":
+						s.CloseTerminalSession(targetNodeID, req.SessionID)
 					}
 				}
 			}

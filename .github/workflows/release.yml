@@ -1,0 +1,46 @@
+name: Release
+
+# A tag vX.Y.Z on this repo and on autohost-cloud-lite (make release TAG=vX.Y.Z) is a self-hosted release.
+# Once both images of the tag are published, this creates the GitHub release with the installer and the
+# Compose file it downloads, so /releases/latest never points to images that do not exist yet.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Wait for the API and web images
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          for repo in autohost-cloud-api autohost-cloud-lite; do
+            for i in $(seq 1 120); do
+              token=$(curl -fsS "https://ghcr.io/token?scope=repository:arturo-enriquez-v/${repo}:pull" | jq -r .token)
+              code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+                -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+                "https://ghcr.io/v2/arturo-enriquez-v/${repo}/manifests/${TAG}")
+              if [ "$code" = 200 ]; then echo "${repo}:${TAG} is published"; break; fi
+              if [ "$i" = 120 ]; then echo "::error::${repo}:${TAG} was not published in time"; exit 1; fi
+              sleep 30
+            done
+          done
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=""
+          case "$TAG" in *-*) flags="--prerelease" ;; esac
+          gh release create "$TAG" scripts/install.sh docker-compose.selfhosted.yml \
+            --title "AutoHost $TAG" --generate-notes $flags

@@ -4,6 +4,7 @@
 package postgres
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -119,8 +120,19 @@ func (r *ServiceMonitorRepository) FindByID(id string) (*apps.ServiceMonitor, er
 
 func (r *ServiceMonitorRepository) ListByNodeID(nodeID string) ([]*apps.ServiceMonitor, error) {
 	var monitors []*apps.ServiceMonitor
-	err := r.db.Select(&monitors,
-		`SELECT * FROM service_monitors WHERE node_id = $1 ORDER BY created_at ASC`,
+	err := r.db.Select(&monitors, `
+		SELECT m.*,
+		       COALESCE(e.message, '') AS last_message,
+		       COALESCE(e.latency_ms, 0) AS last_latency_ms
+		FROM service_monitors m
+		LEFT JOIN LATERAL (
+			SELECT message, latency_ms FROM service_health_events
+			WHERE monitor_id = m.id
+			ORDER BY checked_at DESC
+			LIMIT 1
+		) e ON TRUE
+		WHERE m.node_id = $1
+		ORDER BY m.created_at ASC`,
 		nodeID,
 	)
 	if err != nil {
@@ -176,6 +188,63 @@ func (r *ServiceMonitorRepository) ListEventsByMonitorID(monitorID string, limit
 	return events, nil
 }
 
+// purgeEventsBatch bounds each DELETE so the first purge of a large table does not hold locks for long.
+const purgeEventsBatch = 10000
+
+func (r *ServiceMonitorRepository) PurgeEventsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	// Auto-heal events are few (one per action); one statement is enough.
+	res, err := r.db.ExecContext(ctx, `DELETE FROM service_autoheal_events WHERE created_at < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	total, _ := res.RowsAffected()
+	for {
+		res, err := r.db.ExecContext(ctx, `
+			DELETE FROM service_health_events
+			WHERE id IN (
+				SELECT id FROM service_health_events
+				WHERE checked_at < $1
+				LIMIT $2
+			)`,
+			cutoff, purgeEventsBatch,
+		)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < purgeEventsBatch {
+			return total, nil
+		}
+	}
+}
+
+func (r *ServiceMonitorRepository) InsertAutoHealEvent(e *apps.AutoHealEvent) error {
+	_, err := r.db.NamedExec(`
+		INSERT INTO service_autoheal_events
+			(monitor_id, node_id, action, attempt, max_attempts, error, check_message, downtime_seconds, created_at)
+		VALUES
+			(:monitor_id, :node_id, :action, :attempt, :max_attempts, :error, :check_message, :downtime_seconds, :created_at)`,
+		e,
+	)
+	return err
+}
+
+func (r *ServiceMonitorRepository) ListAutoHealEvents(monitorID string, from time.Time, limit int) ([]*apps.AutoHealEvent, error) {
+	var events []*apps.AutoHealEvent
+	err := r.db.Select(&events, `
+		SELECT * FROM service_autoheal_events
+		WHERE monitor_id = $1 AND created_at >= $2
+		ORDER BY created_at DESC
+		LIMIT $3`,
+		monitorID, from, limit,
+	)
+	return events, err
+}
+
 func (r *ServiceMonitorRepository) UptimeHistory24h(monitorID string) ([]*apps.UptimePoint, error) {
 	// Generate 5-minute buckets for the last 24 hours and join with health events.
 	// Each bucket shows 'up' if all checks passed, 'down' if any failed, or 'no_data' if there are none.
@@ -198,15 +267,19 @@ func (r *ServiceMonitorRepository) UptimeHistory24h(monitorID string) ([]*apps.U
 				date_trunc('minute', checked_at) - (EXTRACT(MINUTE FROM checked_at)::int % 5) * INTERVAL '1 minute' AS bucket,
 				CASE WHEN bool_and(status = 'up') THEN 'up'
 				     ELSE 'down'
-				END AS status
+				END AS status,
+				count(*) FILTER (WHERE status = 'up') AS up,
+				count(*) FILTER (WHERE status <> 'up') AS down
 			FROM service_health_events
 			WHERE monitor_id = $1
 			  AND checked_at >= NOW() - INTERVAL '24 hours'
 			GROUP BY 1
 		)
 		SELECT
-			to_char(b.bucket, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS bucket,
-			COALESCE(a.status, 'no_data') AS status
+			to_char(b.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS bucket,
+			COALESCE(a.status, 'no_data') AS status,
+			COALESCE(a.up, 0) AS up,
+			COALESCE(a.down, 0) AS down
 		FROM buckets_truncated b
 		LEFT JOIN agg a ON a.bucket = b.bucket
 		ORDER BY b.bucket ASC`,

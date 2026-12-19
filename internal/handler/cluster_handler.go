@@ -4,9 +4,14 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
+	"log"
 	"net/http"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/infra"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/go-chi/chi/v5"
@@ -14,10 +19,74 @@ import (
 
 type ClusterHandler struct {
 	service *infra.ClusterManager
+	rbacSvc *identity.RBACService
 }
 
 func NewClusterHandler(service *infra.ClusterManager) *ClusterHandler {
 	return &ClusterHandler{service: service}
+}
+
+func (h *ClusterHandler) SetRBACService(rbac *identity.RBACService) {
+	h.rbacSvc = rbac
+}
+
+// authorizeCluster loads the cluster from the URL and verifies the caller owns it (or is a global admin).
+// It writes the error response and returns ok=false when access is denied.
+func (h *ClusterHandler) authorizeCluster(w http.ResponseWriter, r *http.Request) (*infra.Cluster, bool) {
+	claims := middleware.GetClaims(r.Context())
+	if claims == nil || claims.UserID == "" {
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
+		return nil, false
+	}
+	c, err := h.service.GetCluster(r.Context(), chi.URLParam(r, "clusterId"))
+	if err != nil || c == nil {
+		response.RespondError(w, http.StatusNotFound, "cluster not found")
+		return nil, false
+	}
+	if c.UserID != claims.UserID && !checkAdminAccess(r.Context(), h.rbacSvc, claims.UserID) {
+		// Same response as a missing cluster so IDs cannot be probed.
+		response.RespondError(w, http.StatusNotFound, "cluster not found")
+		return nil, false
+	}
+	return c, true
+}
+
+// authorizeClusterService verifies cluster ownership and that the service in the URL belongs to that cluster.
+func (h *ClusterHandler) authorizeClusterService(w http.ResponseWriter, r *http.Request) (*infra.ClusterService, bool) {
+	c, ok := h.authorizeCluster(w, r)
+	if !ok {
+		return nil, false
+	}
+	svc, err := h.service.GetService(r.Context(), chi.URLParam(r, "serviceId"))
+	if err != nil || svc == nil || svc.ClusterID != c.ID {
+		response.RespondError(w, http.StatusNotFound, "service not found")
+		return nil, false
+	}
+	return svc, true
+}
+
+// canEnrollNode checks the caller may hand a node over to Swarm orchestration. Joining a cluster lets the
+// cluster owner schedule arbitrary workloads on the node, so node-level update rights are required.
+func (h *ClusterHandler) canEnrollNode(ctx context.Context, userID, nodeID string) bool {
+	if h.rbacSvc == nil {
+		return false
+	}
+	ok, err := h.rbacSvc.HasNodePermission(ctx, userID, nodeID, identity.PermNodeUpdate)
+	return err == nil && ok
+}
+
+// writeClusterError maps cluster service errors to HTTP statuses. Validation errors keep their message;
+// unexpected errors (database, job dispatch) are logged and answered with a generic message.
+func writeClusterError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, infra.ErrInvalidClusterData), errors.Is(err, infra.ErrManagerRequired), errors.Is(err, infra.ErrNodeNoVPNIP):
+		response.RespondError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, infra.ErrClusterNotFound), errors.Is(err, infra.ErrServiceNotFound), errors.Is(err, infra.ErrNodeNotFound):
+		response.RespondError(w, http.StatusNotFound, err.Error())
+	default:
+		log.Printf("[ERROR] cluster: %v", err)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
+	}
 }
 
 func (h *ClusterHandler) Routes() chi.Router {
@@ -45,13 +114,15 @@ func (h *ClusterHandler) Routes() chi.Router {
 func (h *ClusterHandler) List(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
-	clusters, err := h.service.ListClusters(r.Context(), claims.UserID)
+	// Admins can open and manage any cluster by ID, so they also see all of them in the list.
+	all := checkAdminAccess(r.Context(), h.rbacSvc, claims.UserID)
+	clusters, err := h.service.ListClusters(r.Context(), claims.UserID, all)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 
@@ -68,24 +139,30 @@ type createClusterReq struct {
 func (h *ClusterHandler) Create(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req createClusterReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	if req.Name == "" || req.ManagerNodeID == "" {
-		http.Error(w, "name and manager_node_id are required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "name and manager_node_id are required")
 		return
+	}
+	for _, nid := range append([]string{req.ManagerNodeID}, req.WorkerNodeIDs...) {
+		if !h.canEnrollNode(r.Context(), claims.UserID, nid) {
+			response.RespondError(w, http.StatusForbidden, "forbidden: insufficient permissions on node "+nid)
+			return
+		}
 	}
 
 	det, err := h.service.CreateCluster(r.Context(), claims.UserID, req.Name, req.ManagerNodeID, req.WorkerNodeIDs)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 
@@ -95,10 +172,13 @@ func (h *ClusterHandler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ClusterHandler) GetByID(w http.ResponseWriter, r *http.Request) {
-	clusterID := chi.URLParam(r, "clusterId")
-	det, err := h.service.GetClusterWithDetails(r.Context(), clusterID)
+	c, ok := h.authorizeCluster(w, r)
+	if !ok {
+		return
+	}
+	det, err := h.service.GetClusterWithDetails(r.Context(), c.ID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writeClusterError(w, err)
 		return
 	}
 
@@ -107,9 +187,12 @@ func (h *ClusterHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ClusterHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	clusterID := chi.URLParam(r, "clusterId")
-	if err := h.service.DeleteCluster(r.Context(), clusterID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	c, ok := h.authorizeCluster(w, r)
+	if !ok {
+		return
+	}
+	if err := h.service.DeleteCluster(r.Context(), c.ID); err != nil {
+		writeClusterError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -121,32 +204,53 @@ type addNodeReq struct {
 }
 
 func (h *ClusterHandler) AddNode(w http.ResponseWriter, r *http.Request) {
-	clusterID := chi.URLParam(r, "clusterId")
+	c, ok := h.authorizeCluster(w, r)
+	if !ok {
+		return
+	}
+	clusterID := c.ID
 	var req addNodeReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if req.NodeID == "" {
-		http.Error(w, "node_id is required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "node_id is required")
 		return
 	}
 	if req.Role == "" {
 		req.Role = infra.RoleWorker
 	}
+	if req.Role != infra.RoleWorker && req.Role != infra.RoleManager {
+		response.RespondError(w, http.StatusBadRequest, "invalid role")
+		return
+	}
+	if claims := middleware.GetClaims(r.Context()); claims == nil || !h.canEnrollNode(r.Context(), claims.UserID, req.NodeID) {
+		response.RespondError(w, http.StatusForbidden, "forbidden: insufficient permissions on node")
+		return
+	}
 
 	if err := h.service.AddNodeToCluster(r.Context(), clusterID, req.NodeID, req.Role); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
 }
 
 func (h *ClusterHandler) RemoveNode(w http.ResponseWriter, r *http.Request) {
-	clusterID := chi.URLParam(r, "clusterId")
+	c, ok := h.authorizeCluster(w, r)
+	if !ok {
+		return
+	}
+	clusterID := c.ID
 	nodeID := chi.URLParam(r, "nodeId")
+	// Only members of this cluster can be told to leave it (RemoveNodeFromCluster dispatches swarm.leave).
+	if member, err := h.service.IsClusterMember(r.Context(), clusterID, nodeID); err != nil || !member {
+		response.RespondError(w, http.StatusNotFound, "node is not a member of this cluster")
+		return
+	}
 	if err := h.service.RemoveNodeFromCluster(r.Context(), clusterID, nodeID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -161,20 +265,24 @@ type createServiceReq struct {
 }
 
 func (h *ClusterHandler) CreateService(w http.ResponseWriter, r *http.Request) {
-	clusterID := chi.URLParam(r, "clusterId")
+	c, ok := h.authorizeCluster(w, r)
+	if !ok {
+		return
+	}
+	clusterID := c.ID
 	var req createServiceReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if req.Name == "" || req.Image == "" {
-		http.Error(w, "name and image are required", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "name and image are required")
 		return
 	}
 
 	svc, err := h.service.CreateService(r.Context(), clusterID, req.Name, req.Image, req.Ports, req.EnvVars, req.Replicas)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 
@@ -188,19 +296,23 @@ type scaleServiceReq struct {
 }
 
 func (h *ClusterHandler) ScaleService(w http.ResponseWriter, r *http.Request) {
-	serviceID := chi.URLParam(r, "serviceId")
+	svc, ok := h.authorizeClusterService(w, r)
+	if !ok {
+		return
+	}
+	serviceID := svc.ID
 	var req scaleServiceReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if req.Replicas < 1 {
-		http.Error(w, "replicas must be >= 1", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "replicas must be >= 1")
 		return
 	}
 
 	if err := h.service.ScaleService(r.Context(), serviceID, req.Replicas); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -208,23 +320,31 @@ func (h *ClusterHandler) ScaleService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ClusterHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
-	serviceID := chi.URLParam(r, "serviceId")
+	svc, ok := h.authorizeClusterService(w, r)
+	if !ok {
+		return
+	}
+	serviceID := svc.ID
 	if err := h.service.DeleteService(r.Context(), serviceID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *ClusterHandler) GetAutoscaling(w http.ResponseWriter, r *http.Request) {
-	serviceID := chi.URLParam(r, "serviceId")
+	svc, ok := h.authorizeClusterService(w, r)
+	if !ok {
+		return
+	}
+	serviceID := svc.ID
 	policy, err := h.service.GetAutoscaling(r.Context(), serviceID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 	if policy == nil {
-		http.Error(w, "no autoscaling policy found", http.StatusNotFound)
+		response.RespondError(w, http.StatusNotFound, "no autoscaling policy found")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -232,16 +352,20 @@ func (h *ClusterHandler) GetAutoscaling(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *ClusterHandler) ConfigureAutoscaling(w http.ResponseWriter, r *http.Request) {
-	serviceID := chi.URLParam(r, "serviceId")
+	svc, ok := h.authorizeClusterService(w, r)
+	if !ok {
+		return
+	}
+	serviceID := svc.ID
 	var policy infra.AutoscalePolicy
 	if err := json.NewDecoder(r.Body).Decode(&policy); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	saved, err := h.service.ConfigureAutoscaling(r.Context(), serviceID, &policy)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeClusterError(w, err)
 		return
 	}
 

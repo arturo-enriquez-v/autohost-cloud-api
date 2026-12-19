@@ -8,12 +8,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/network"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	grpcserver "github.com/arturo/autohost-cloud-api/internal/grpc"
@@ -26,6 +28,11 @@ type NodeNetworkHandler struct {
 	svc     *network.NetworkStatService
 	nodeSvc *node.NodeService
 	grpc    *grpcserver.NodeAgentServer
+	rbacSvc *identity.RBACService
+}
+
+func (h *NodeNetworkHandler) SetRBACService(rbac *identity.RBACService) {
+	h.rbacSvc = rbac
 }
 
 func NewNodeNetworkHandler(svc *network.NetworkStatService, nodeSvc *node.NodeService, grpc *grpcserver.NodeAgentServer) *NodeNetworkHandler {
@@ -51,7 +58,7 @@ func (h *NodeNetworkHandler) Routes(nodeAuthMiddleware func(http.Handler) http.H
 func (h *NodeNetworkHandler) NodeRoutes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.Auth)
-	r.Get("/{nodeId}", h.GetLatest)
+	r.With(h.nodePerm(identity.PermNetworkRead)).Get("/{nodeId}", h.GetLatest)
 	return r
 }
 
@@ -59,19 +66,19 @@ func (h *NodeNetworkHandler) NodeRoutes() chi.Router {
 func (h *NodeNetworkHandler) IngestStats(w http.ResponseWriter, r *http.Request) {
 	nodeToken := middleware.GetNodeToken(r.Context())
 	if nodeToken == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var payload network.IngestPayload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, "invalid body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 
 	if err := h.svc.Ingest(r.Context(), nodeToken.NodeID, &payload); err != nil {
 		log.Printf("[ERROR] ingest network stats for node %s: %v", nodeToken.NodeID, err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -82,24 +89,24 @@ func (h *NodeNetworkHandler) IngestStats(w http.ResponseWriter, r *http.Request)
 func (h *NodeNetworkHandler) GetLatest(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	nodeID := chi.URLParam(r, "nodeId")
 	if nodeID == "" {
-		http.Error(w, "missing nodeId", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "missing nodeId")
 		return
 	}
 
 	if h.nodeSvc != nil {
 		n, err := h.nodeSvc.GetByID(nodeID)
 		if err != nil || n == nil {
-			http.Error(w, "node not found", http.StatusNotFound)
+			response.RespondError(w, http.StatusNotFound, "node not found")
 			return
 		}
-		if n.OwnerID == nil || *n.OwnerID != claims.UserID {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		if !checkNodeAccess(r.Context(), h.rbacSvc, n, claims.UserID, identity.PermNetworkRead) {
+			response.RespondError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
@@ -126,10 +133,15 @@ func (h *NodeNetworkHandler) GetLatest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		log.Printf("[ERROR] get network stats for node %s: %v", nodeID, err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(snap)
+}
+
+// nodePerm returns the route-level node authorization middleware (see requireNodePerm).
+func (h *NodeNetworkHandler) nodePerm(perm string) func(http.Handler) http.Handler {
+	return requireNodePerm(func() *identity.RBACService { return h.rbacSvc }, perm)
 }

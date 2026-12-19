@@ -81,6 +81,13 @@ type ExternalLogRepository interface {
 	ClearLogs(ctx context.Context, userID string) error
 }
 
+// Errors of the external log operations, for the HTTP layer to map.
+var (
+	ErrExternalLogNotFound      = errors.New("log entry not found")
+	ErrExternalLogTokenNotFound = errors.New("token not found or already revoked")
+	ErrInvalidExternalLog       = errors.New("invalid external log request")
+)
+
 type ExternalLogService struct {
 	repo ExternalLogRepository
 }
@@ -92,7 +99,7 @@ func NewExternalLogService(repo ExternalLogRepository) *ExternalLogService {
 // CreateToken creates a new token string and persists the hashed token metadata.
 func (s *ExternalLogService) CreateToken(ctx context.Context, userID string, input CreateTokenInput) (*CreateTokenResponse, error) {
 	if strings.TrimSpace(input.Name) == "" {
-		return nil, errors.New("token name is required")
+		return nil, fmt.Errorf("%w: token name is required", ErrInvalidExternalLog)
 	}
 
 	rawBytes := make([]byte, 24)
@@ -151,7 +158,7 @@ func (s *ExternalLogService) RevokeToken(ctx context.Context, userID, tokenID st
 
 func (s *ExternalLogService) IngestLog(ctx context.Context, token *ExternalLogToken, input IngestLogInput) (*ExternalLog, error) {
 	if strings.TrimSpace(input.Title) == "" {
-		return nil, errors.New("log title is required")
+		return nil, fmt.Errorf("%w: log title is required", ErrInvalidExternalLog)
 	}
 
 	level := strings.ToLower(strings.TrimSpace(input.Level))

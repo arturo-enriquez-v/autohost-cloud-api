@@ -1,0 +1,13 @@
+services:
+  $service-name:
+    image: excalidraw/excalidraw:sha-4bfc5bb
+    container_name: $service-name
+    restart: unless-stopped
+    ports:
+      - "$port:80"
+    networks:
+      - autohost_net
+
+networks:
+  autohost_net:
+    external: true

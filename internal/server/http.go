@@ -22,16 +22,18 @@ func StartHTTPServer(lc fx.Lifecycle, router *chi.Mux) {
 	srv := &http.Server{
 		Addr:              ":" + port,
 		Handler:           router,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			log.Printf("Iniciando servidor HTTP en %s", srv.Addr)
-			go srv.ListenAndServe()
+			go func() {
+				if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+					log.Printf("[ERROR] Servidor HTTP falló en %s: %v", srv.Addr, err)
+				}
+			}()
 			return nil
 		},
 		OnStop: func(ctx context.Context) error {

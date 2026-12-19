@@ -29,6 +29,12 @@ type Node struct {
 	LastSeenAt   *time.Time `db:"last_seen_at" json:"last_seen_at"`
 	CreatedAt    time.Time  `db:"created_at" json:"created_at"`
 	UpdatedAt    time.Time  `db:"updated_at" json:"updated_at"`
+	RolePreset   string     `db:"-" json:"role_preset,omitempty"`
+	Permissions  []string   `db:"-" json:"permissions,omitempty"`
+	IsVM         bool       `db:"-" json:"is_vm"`
+	VMID         *string    `db:"-" json:"vm_id,omitempty"`
+	HostNodeID   *string    `db:"-" json:"host_node_id,omitempty"`
+	HostHostname *string    `db:"-" json:"host_hostname,omitempty"`
 }
 
 // NodeWithMetrics representa un nodo con su última métrica
@@ -47,15 +53,24 @@ type NodeWithMetrics struct {
 	CreatedAt    time.Time   `json:"created_at"`
 	UpdatedAt    time.Time   `json:"updated_at"`
 	LastMetric   *LastMetric `json:"last_metric,omitempty"`
+	RolePreset   string      `json:"role_preset,omitempty"`
+	Permissions  []string    `json:"permissions,omitempty"`
+	IsVM         bool        `json:"is_vm"`
+	VMID         *string     `json:"vm_id,omitempty"`
+	HostNodeID   *string     `json:"host_node_id,omitempty"`
+	HostHostname *string     `json:"host_hostname,omitempty"`
 }
 
 // LastMetric representa la última métrica de un nodo
 type LastMetric struct {
-	CPUUsagePercent    float64   `json:"cpu_usage_percent"`
-	MemoryUsagePercent float64   `json:"memory_usage_percent"`
-	DiskUsagePercent   float64   `json:"disk_usage_percent"`
-	CPUTempCelsius     float64   `json:"cpu_temp_celsius,omitempty"`
-	CollectedAt        time.Time `json:"collected_at"`
+	CPUUsagePercent    float64 `json:"cpu_usage_percent"`
+	MemoryUsagePercent float64 `json:"memory_usage_percent"`
+	DiskUsagePercent   float64 `json:"disk_usage_percent"`
+	CPUTempCelsius     float64 `json:"cpu_temp_celsius,omitempty"`
+	// UptimeSeconds is the node's uptime when the sample was taken (add the time since collected_at for
+	// the current value). Absent for samples from agents or API versions that did not store it.
+	UptimeSeconds *int64    `json:"uptime_seconds,omitempty"`
+	CollectedAt   time.Time `json:"collected_at"`
 }
 
 // NodeRepository define las operaciones de persistencia para nodos
@@ -189,4 +204,39 @@ func (s *NodeService) ClaimUnownedNodes(ownerID string) error {
 		return ErrInvalidNodeData
 	}
 	return s.repo.ClaimUnownedNodes(ownerID)
+}
+
+// ExtendedNodeRepository is an optional interface implemented by PostgreSQL NodeRepository
+// to support RBAC queries across all nodes or specific node sets without breaking legacy mocks.
+type ExtendedNodeRepository interface {
+	FindAll() ([]*Node, error)
+	FindAllWithMetrics() ([]*NodeWithMetrics, error)
+}
+
+func (s *NodeService) GetAll() ([]*Node, error) {
+	if ext, ok := s.repo.(ExtendedNodeRepository); ok {
+		return ext.FindAll()
+	}
+	return []*Node{}, nil
+}
+
+// latestMetricRepository is implemented by repositories that can look up a node's latest metric sample.
+type latestMetricRepository interface {
+	FindLatestMetric(nodeID string) (*LastMetric, error)
+}
+
+// GetLatestMetric returns the node's most recent metric sample, or nil when it has none (or the
+// repository does not support metrics).
+func (s *NodeService) GetLatestMetric(nodeID string) (*LastMetric, error) {
+	if repo, ok := s.repo.(latestMetricRepository); ok {
+		return repo.FindLatestMetric(nodeID)
+	}
+	return nil, nil
+}
+
+func (s *NodeService) GetAllWithMetrics() ([]*NodeWithMetrics, error) {
+	if ext, ok := s.repo.(ExtendedNodeRepository); ok {
+		return ext.FindAllWithMetrics()
+	}
+	return []*NodeWithMetrics{}, nil
 }

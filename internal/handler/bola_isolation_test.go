@@ -43,7 +43,12 @@ type MockNodeRepo struct {
 	nodes map[string]*node.Node
 }
 
-func (m *MockNodeRepo) Register(n *node.Node) (*node.Node, error) { return n, nil }
+func (m *MockNodeRepo) Register(n *node.Node) (*node.Node, error) {
+	if n.ID == "" {
+		n.ID = "node-uuid-123"
+	}
+	return n, nil
+}
 func (m *MockNodeRepo) FindByID(id string) (*node.Node, error) {
 	n, ok := m.nodes[id]
 	if !ok {
@@ -101,6 +106,7 @@ func (m *MockNodeTokenRepo) FindNodeTokenByHash(tokenHash string) (*node.NodeTok
 }
 func (m *MockNodeTokenRepo) UpdateLastSeen(tokenID string, lastSeenAt time.Time) error { return nil }
 func (m *MockNodeTokenRepo) RevokeByNodeID(nodeID string) error                        { return nil }
+func (m *MockNodeTokenRepo) HasActiveToken(nodeID string) (bool, error)                { return true, nil }
 
 // MockCaddyRouteRepo implements apps.CaddyRouteRepository
 type MockCaddyRouteRepo struct{}
@@ -204,6 +210,13 @@ func TestBOLA_CrossTenantAccessDenied(t *testing.T) {
 			name:           "User B cannot GET User A node",
 			method:         "GET",
 			url:            "/v1/nodes/node_owned_by_a",
+			expectedStatus: http.StatusForbidden,
+		},
+		{
+			name:           "User B cannot PUT User A node",
+			method:         "PUT",
+			url:            "/v1/nodes/node_owned_by_a",
+			body:           `{"hostname":"hacked"}`,
 			expectedStatus: http.StatusForbidden,
 		},
 		{

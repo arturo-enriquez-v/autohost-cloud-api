@@ -2,6 +2,25 @@
 
 REST API para gestión de nodos distribuidos y agentes, construida con Go y PostgreSQL.
 
+## 🚀 Despliegue Rápido Self-Hosted (1-Click)
+
+Para desplegar AutoHost en tu servidor o Raspberry Pi con un solo comando (incluye base de datos, backend, frontend y agente local con auto-conexión y systemd):
+
+```bash
+curl -fsSL https://github.com/arturo-enriquez-v/autohost-cloud-api/releases/latest/download/install.sh | sudo bash
+```
+
+Una vez finalizado, abre `http://<IP-DE-TU-SERVIDOR>:3000` para completar el asistente inicial y crear tu usuario administrador.
+
+Instala la última release estable. Para una concreta: `... | sudo AUTOHOST_VERSION=v1.0.0 bash` (y
+`AGENT_VERSION` para el agente). Para actualizar, vuelve a ejecutar el instalador: conserva el `.env` y cambia
+`AUTOHOST_VERSION`.
+
+Las releases se publican con `make release TAG=vX.Y.Z` desde `main` (etiqueta este repo y
+`autohost-cloud-lite`); el CI construye las imágenes y crea la release con el instalador cuando están listas.
+
+---
+
 ## Stack
 
 - **Go** 1.25+
@@ -16,7 +35,7 @@ REST API para gestión de nodos distribuidos y agentes, construida con Go y Post
 - Docker & Docker Compose
 - [Air](https://github.com/air-verse/air) (solo para desarrollo con live reload): `go install github.com/air-verse/air@latest`
 
-> **Nota:** tras instalar Air, asegúrate de que `~/go/bin` esté en tu `PATH`, o simplemente usa `make run-air` que ya resuelve la ruta automáticamente.
+> **Nota:** tras instalar Air, asegúrate de que `~/go/bin` esté en tu `PATH`, o simplemente usa `make dev`, que ya resuelve la ruta automáticamente.
 
 ## Arranque rápido
 
@@ -42,6 +61,8 @@ PORT=8080
 GRPC_PORT=9090
 DATABASE_URL=postgres://autohost:autohost@localhost:5432/autohost?sslmode=disable
 JWT_SECRET=supersecret            # cambiar en producción
+SECRETS_ENCRYPTION_KEY=           # cifra credenciales de conectores: openssl rand -hex 32 (no perderla)
+CONNECTORS_ALLOW_PRIVATE_NETWORKS=false  # true: los conectores pueden llamar a la LAN/VPN desde la API
 ACCESS_TOKEN_TTL=15m
 REFRESH_TOKEN_TTL=24h
 FRONTEND_URL=http://localhost:3000
@@ -183,15 +204,18 @@ La API REST estará en `http://localhost:8080` y el servidor gRPC en `localhost:
 ## Comandos Make
 
 ```bash
-make run              # Ejecutar la aplicación
-make run-air          # Levantar docker compose + live reload con Air
-make build            # Compilar binario en bin/
+make help             # Lista todos los comandos
+make dev              # docker compose + live reload con Air (REST + gRPC)
+make build            # Compilar bin/autohost-cloud-api
 make test             # Ejecutar tests
 make docker           # Construir imagen Docker
 make migrate-up       # Aplicar migraciones pendientes
 make migrate-down     # Revertir última migración
 make migrate-version  # Ver versión de migración actual
 ```
+
+Los entornos de prueba (servidores Incus, nodo real en la LAN) viven en `autohost-agent`; desde aquí
+también funcionan `make lab-*` y `make node-*` (ver `make -C ../autohost-agent help`).
 
 ---
 

@@ -1,0 +1,24 @@
+services:
+  $service-name:
+    image: jellyfin/jellyfin:12.4
+    container_name: $service-name
+    restart: unless-stopped
+    ports:
+      - "$port:8096"
+    environment:
+      JELLYFIN_PublishedServerUrl: "$published-url"
+    volumes:
+      - $service-name-config:/config
+      - $service-name-cache:/cache
+      - $service-name-media:/media
+    networks:
+      - autohost_net
+
+volumes:
+  $service-name-config:
+  $service-name-cache:
+  $service-name-media:
+
+networks:
+  autohost_net:
+    external: true

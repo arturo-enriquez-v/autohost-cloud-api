@@ -10,6 +10,8 @@ type AlertFilter struct {
 	NodeID string     // if non-empty, only events for this node
 	From   *time.Time // if non-nil, events at or after this time
 	To     *time.Time // if non-nil, events at or before this time
+	// Nodes whose events are listed besides the ones addressed to the user (nodes shared with them).
+	VisibleNodeIDs []string
 }
 
 // AlertEventType identifies what triggered the alert.
@@ -20,6 +22,8 @@ const (
 	AlertEventTypeCPU     AlertEventType = "cpu"
 	AlertEventTypeRAM     AlertEventType = "ram"
 	AlertEventTypeDisk    AlertEventType = "disk"
+	// AlertEventTypeBackup: a scheduled backup of a container on the node failed.
+	AlertEventTypeBackup AlertEventType = "backup"
 )
 
 // AlertEvent is a persisted record of a fired alert notification.
@@ -48,15 +52,25 @@ type AlertEventRepository interface {
 }
 
 type AlertEventService struct {
-	repo AlertEventRepository
+	repo    AlertEventRepository
+	onAlert func(*AlertEvent) // called after an event is stored (the panel's event stream)
 }
 
 func NewAlertEventService(repo AlertEventRepository) *AlertEventService {
 	return &AlertEventService{repo: repo}
 }
 
+// SetOnCreated sets the function called after each alert event is stored.
+func (s *AlertEventService) SetOnCreated(fn func(*AlertEvent)) {
+	s.onAlert = fn
+}
+
 func (s *AlertEventService) Create(event *AlertEvent) (*AlertEvent, error) {
-	return s.repo.Create(event)
+	created, err := s.repo.Create(event)
+	if err == nil && created != nil && s.onAlert != nil {
+		s.onAlert(created)
+	}
+	return created, err
 }
 
 func (s *AlertEventService) ListByUserID(userID string, limit, offset int) ([]*AlertEvent, error) {

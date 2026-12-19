@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"io"
 	"log"
 	"net/http"
@@ -66,18 +67,18 @@ func (h *WebhookHandler) GitHub(w http.ResponseWriter, r *http.Request) {
 
 	if secret == "" || nodeID == "" || command == "" {
 		log.Println("[WARN] GitHub webhook not configured (GITHUB_WEBHOOK_SECRET / GITHUB_WEBHOOK_NODE_ID / GITHUB_WEBHOOK_COMMAND)")
-		http.Error(w, "webhook not configured", http.StatusServiceUnavailable)
+		response.RespondError(w, http.StatusServiceUnavailable, "webhook not configured")
 		return
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // 1 MB limit
 	if err != nil {
-		http.Error(w, "cannot read body", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "cannot read body")
 		return
 	}
 
 	if !verifyGitHubSignature(secret, r.Header.Get("X-Hub-Signature-256"), body) {
-		http.Error(w, "invalid signature", http.StatusUnauthorized)
+		response.RespondError(w, http.StatusUnauthorized, "invalid signature")
 		return
 	}
 
@@ -97,7 +98,7 @@ func (h *WebhookHandler) GitHub(w http.ResponseWriter, r *http.Request) {
 
 	var payload githubPushPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
-		http.Error(w, "invalid payload", http.StatusBadRequest)
+		response.RespondError(w, http.StatusBadRequest, "invalid payload")
 		return
 	}
 
@@ -110,7 +111,7 @@ func (h *WebhookHandler) GitHub(w http.ResponseWriter, r *http.Request) {
 	j, err := h.jobService.Dispatch(nodeID, command, jobs.CommandTypeDefault)
 	if err != nil {
 		log.Printf("[ERROR] GitHub webhook: dispatch job: %v", err)
-		http.Error(w, "could not dispatch job", http.StatusInternalServerError)
+		response.RespondError(w, http.StatusInternalServerError, "could not dispatch job")
 		return
 	}
 

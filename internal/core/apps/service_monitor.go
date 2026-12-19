@@ -4,10 +4,14 @@
 package apps
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"time"
 )
+
+// HealthEventRetention is how long health check results are kept: the longest stats range (30 days).
+const HealthEventRetention = 30 * 24 * time.Hour
 
 // ErrServiceMonitorNotFound is returned when no service monitor exists with the given ID.
 var ErrServiceMonitorNotFound = errors.New("service monitor not found")
@@ -49,6 +53,36 @@ type ServiceMonitor struct {
 	UpdatedAt           time.Time       `db:"updated_at"           json:"updated_at"`
 	AutoHealConfig      json.RawMessage `db:"auto_heal_config"     json:"auto_heal_config,omitempty"`
 	AutoHealState       json.RawMessage `db:"auto_heal_state"      json:"auto_heal_state,omitempty"`
+	// LastMessage and LastLatencyMs come from the latest check result; only set when listing.
+	LastMessage   string `db:"last_message"    json:"last_message"`
+	LastLatencyMs int    `db:"last_latency_ms" json:"last_latency_ms"`
+	// Stale is set on reads: the monitor is enabled but no result arrived recently, so Status is out of
+	// date (the node is offline or the agent stopped checking).
+	Stale bool `db:"-" json:"stale"`
+}
+
+// staleAfterIntervals and staleGrace set how long an enabled monitor may go without a result before it is
+// reported stale: three missed checks plus a margin for reconnects.
+const (
+	staleAfterIntervals = 3
+	staleGrace          = time.Minute
+)
+
+// IsStale reports whether an enabled monitor has gone too long without a result. Any write (a check result,
+// an edit) moves updated_at, so a monitor just created or re-enabled is not stale.
+func (m *ServiceMonitor) IsStale(now time.Time) bool {
+	if !m.Enabled {
+		return false
+	}
+	interval := time.Duration(m.IntervalSeconds) * time.Second
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	last := m.UpdatedAt
+	if m.LastCheckedAt != nil && m.LastCheckedAt.After(last) {
+		last = *m.LastCheckedAt
+	}
+	return now.Sub(last) > staleAfterIntervals*interval+staleGrace
 }
 
 // ServiceHealthEvent records the outcome of a single health check execution.
@@ -66,7 +100,9 @@ type ServiceHealthEvent struct {
 // UptimePoint is a 5-minute bucketed aggregate used to render the uptime bar.
 type UptimePoint struct {
 	Bucket string `db:"bucket" json:"bucket"` // ISO timestamp
-	Status string `db:"status" json:"status"` // "up" | "down" | "no_data"
+	Status string `db:"status" json:"status"` // "up" | "down" (any check failed) | "no_data"
+	Up     int    `db:"up"     json:"up"`     // checks that passed in the bucket
+	Down   int    `db:"down"   json:"down"`   // checks that failed in the bucket
 }
 
 // ServiceMonitorRepository defines persistence operations for service monitors and their events.
@@ -85,6 +121,13 @@ type ServiceMonitorRepository interface {
 	ListEventsByMonitorID(monitorID string, limit int) ([]*ServiceHealthEvent, error)
 	// Returns 24h of bucketed uptime data (one point per 5-minute window).
 	UptimeHistory24h(monitorID string) ([]*UptimePoint, error)
+	// PurgeEventsBefore deletes health and auto-heal events from before cutoff and returns how many it deleted.
+	PurgeEventsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
+	// Auto-heal events
+	InsertAutoHealEvent(e *AutoHealEvent) error
+	// ListAutoHealEvents returns a monitor's auto-heal events since from, newest first.
+	ListAutoHealEvents(monitorID string, from time.Time, limit int) ([]*AutoHealEvent, error)
 }
 
 // ServiceMonitorService contains business logic for service monitors.
@@ -96,7 +139,8 @@ func NewServiceMonitorService(repo ServiceMonitorRepository) *ServiceMonitorServ
 	return &ServiceMonitorService{repo: repo}
 }
 
-func (s *ServiceMonitorService) Create(m *ServiceMonitor) (*ServiceMonitor, error) {
+// applyDefaults fills in the settings a client may leave out, on create and on update.
+func applyDefaults(m *ServiceMonitor) {
 	if m.IntervalSeconds <= 0 {
 		m.IntervalSeconds = 30
 	}
@@ -106,25 +150,24 @@ func (s *ServiceMonitorService) Create(m *ServiceMonitor) (*ServiceMonitor, erro
 	if m.HTTPExpectedStatus == 0 {
 		m.HTTPExpectedStatus = 200
 	}
-	if m.Status == "" {
-		m.Status = StatusUnknown
-	}
 	if len(m.AutoHealConfig) == 0 || string(m.AutoHealConfig) == "null" {
 		m.AutoHealConfig = json.RawMessage("{}")
 	}
 	if len(m.AutoHealState) == 0 || string(m.AutoHealState) == "null" {
 		m.AutoHealState = json.RawMessage("{}")
+	}
+}
+
+func (s *ServiceMonitorService) Create(m *ServiceMonitor) (*ServiceMonitor, error) {
+	applyDefaults(m)
+	if m.Status == "" {
+		m.Status = StatusUnknown
 	}
 	return s.repo.Create(m)
 }
 
 func (s *ServiceMonitorService) Update(m *ServiceMonitor) (*ServiceMonitor, error) {
-	if len(m.AutoHealConfig) == 0 || string(m.AutoHealConfig) == "null" {
-		m.AutoHealConfig = json.RawMessage("{}")
-	}
-	if len(m.AutoHealState) == 0 || string(m.AutoHealState) == "null" {
-		m.AutoHealState = json.RawMessage("{}")
-	}
+	applyDefaults(m)
 	return s.repo.Update(m)
 }
 
@@ -137,7 +180,15 @@ func (s *ServiceMonitorService) FindByID(id string) (*ServiceMonitor, error) {
 }
 
 func (s *ServiceMonitorService) ListByNodeID(nodeID string) ([]*ServiceMonitor, error) {
-	return s.repo.ListByNodeID(nodeID)
+	monitors, err := s.repo.ListByNodeID(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	for _, m := range monitors {
+		m.Stale = m.IsStale(now)
+	}
+	return monitors, nil
 }
 
 func (s *ServiceMonitorService) UpdateStatus(id, status string, consecutiveFailures int) error {
@@ -158,4 +209,32 @@ func (s *ServiceMonitorService) EventHistory(monitorID string, limit int) ([]*Se
 
 func (s *ServiceMonitorService) UptimeHistory24h(monitorID string) ([]*UptimePoint, error) {
 	return s.repo.UptimeHistory24h(monitorID)
+}
+
+// maxAutoHealEvents bounds the auto-heal events returned for a range.
+const maxAutoHealEvents = 200
+
+func (s *ServiceMonitorService) RecordAutoHealEvent(e *AutoHealEvent) error {
+	return s.repo.InsertAutoHealEvent(e)
+}
+
+// AutoHealEvents returns what auto-heal did for a monitor over the named range (1d, 7d, 30d), newest first.
+func (s *ServiceMonitorService) AutoHealEvents(m *ServiceMonitor, rangeName string) ([]*AutoHealEvent, error) {
+	r, err := ParseStatsRange(rangeName)
+	if err != nil {
+		return nil, err
+	}
+	events, err := s.repo.ListAutoHealEvents(m.ID, time.Now().Add(-r.Window), maxAutoHealEvents)
+	if err != nil {
+		return nil, err
+	}
+	if events == nil {
+		events = []*AutoHealEvent{}
+	}
+	return events, nil
+}
+
+// PurgeOldEvents deletes health and auto-heal events older than HealthEventRetention.
+func (s *ServiceMonitorService) PurgeOldEvents(ctx context.Context) (int64, error) {
+	return s.repo.PurgeEventsBefore(ctx, time.Now().Add(-HealthEventRetention))
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/jobs"
@@ -40,6 +41,9 @@ type Cluster struct {
 	OverlayNetwork string    `db:"overlay_network" json:"overlay_network"`
 	CreatedAt      time.Time `db:"created_at"      json:"created_at"`
 	UpdatedAt      time.Time `db:"updated_at"      json:"updated_at"`
+
+	// OwnerEmail is the email of the owner (UserID), for admins who see other users' clusters.
+	OwnerEmail string `db:"owner_email" json:"owner_email,omitempty"`
 }
 
 // ClusterNode associates a registered AutoHost node to a Swarm cluster.
@@ -115,6 +119,7 @@ type ClusterRepository interface {
 	CreateCluster(ctx context.Context, c *Cluster) (*Cluster, error)
 	GetClusterByID(ctx context.Context, id string) (*Cluster, error)
 	ListClustersByUserID(ctx context.Context, userID string) ([]*Cluster, error)
+	ListAllClusters(ctx context.Context) ([]*Cluster, error)
 	DeleteCluster(ctx context.Context, id string) error
 
 	AddClusterNode(ctx context.Context, cn *ClusterNode) (*ClusterNode, error)
@@ -230,6 +235,44 @@ func (s *ClusterManager) CreateCluster(ctx context.Context, userID, name string,
 }
 
 // GetClusterWithDetails returns a cluster with all nodes and deployed services.
+// GetCluster returns the bare cluster record (used for authorization checks).
+func (s *ClusterManager) GetCluster(ctx context.Context, clusterID string) (*Cluster, error) {
+	c, err := s.repo.GetClusterByID(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, ErrClusterNotFound
+	}
+	return c, nil
+}
+
+// GetService returns a cluster service record (used for authorization checks).
+func (s *ClusterManager) GetService(ctx context.Context, serviceID string) (*ClusterService, error) {
+	svc, err := s.repo.GetClusterServiceByID(ctx, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	if svc == nil {
+		return nil, ErrServiceNotFound
+	}
+	return svc, nil
+}
+
+// IsClusterMember reports whether nodeID belongs to clusterID.
+func (s *ClusterManager) IsClusterMember(ctx context.Context, clusterID, nodeID string) (bool, error) {
+	nodes, err := s.repo.GetClusterNodes(ctx, clusterID)
+	if err != nil {
+		return false, err
+	}
+	for _, n := range nodes {
+		if n.NodeID == nodeID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *ClusterManager) GetClusterWithDetails(ctx context.Context, clusterID string) (*ClusterWithDetails, error) {
 	c, err := s.repo.GetClusterByID(ctx, clusterID)
 	if err != nil {
@@ -268,8 +311,14 @@ func (s *ClusterManager) GetClusterWithDetails(ctx context.Context, clusterID st
 }
 
 // ListClusters returns all clusters owned by the user.
-func (s *ClusterManager) ListClusters(ctx context.Context, userID string) ([]*ClusterWithDetails, error) {
-	clusters, err := s.repo.ListClustersByUserID(ctx, userID)
+func (s *ClusterManager) ListClusters(ctx context.Context, userID string, all bool) ([]*ClusterWithDetails, error) {
+	var clusters []*Cluster
+	var err error
+	if all {
+		clusters, err = s.repo.ListAllClusters(ctx)
+	} else {
+		clusters, err = s.repo.ListClustersByUserID(ctx, userID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -414,6 +463,15 @@ func (s *ClusterManager) DeleteService(ctx context.Context, serviceID string) er
 // ConfigureAutoscaling saves or updates the autoscaling policy for a service.
 func (s *ClusterManager) ConfigureAutoscaling(ctx context.Context, serviceID string, policy *AutoscalePolicy) (*AutoscalePolicy, error) {
 	policy.ClusterServiceID = serviceID
+	// The autoscaler reads "ram" as memory and anything else as CPU: reject typos instead of silently
+	// scaling on CPU.
+	switch policy.MetricType = strings.ToLower(strings.TrimSpace(policy.MetricType)); policy.MetricType {
+	case "":
+		policy.MetricType = "cpu"
+	case "cpu", "ram":
+	default:
+		return nil, fmt.Errorf("%w: metric_type must be cpu or ram", ErrInvalidClusterData)
+	}
 	if policy.MinReplicas < 1 {
 		policy.MinReplicas = 1
 	}

@@ -6,6 +6,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -104,6 +105,10 @@ func (h *NodeReportHandler) UpdateReportSettings(w http.ResponseWriter, r *http.
 		response.RespondError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	if body.HourUTC < 0 || body.HourUTC > 23 {
+		response.RespondError(w, http.StatusBadRequest, "hour_utc must be between 0 and 23")
+		return
+	}
 	if body.ExcludedNodeIDs == nil {
 		body.ExcludedNodeIDs = []string{}
 	}
@@ -160,6 +165,10 @@ func (h *NodeReportHandler) TriggerNodeStatusReport(w http.ResponseWriter, r *ht
 	}
 
 	result, err := h.BuildAndPushForUser(context.Background(), userID)
+	if errors.Is(err, errReportQueueUnavailable) {
+		response.RespondError(w, http.StatusServiceUnavailable, "report delivery is not available: the API has no Redis queue configured")
+		return
+	}
 	if err != nil {
 		log.Printf("[ERROR] node report trigger: %v", err)
 		response.RespondError(w, http.StatusInternalServerError, err.Error())
@@ -169,9 +178,15 @@ func (h *NodeReportHandler) TriggerNodeStatusReport(w http.ResponseWriter, r *ht
 	response.RespondJSON(w, http.StatusOK, result)
 }
 
+// errReportQueueUnavailable: reports are delivered from a Redis queue and the API has no Redis.
+var errReportQueueUnavailable = errors.New("report queue unavailable (no redis)")
+
 // BuildAndPushForUser builds the node status report for the given user and pushes it to Redis.
 // Returns a summary map suitable for API responses.
 func (h *NodeReportHandler) BuildAndPushForUser(ctx context.Context, userID string) (map[string]any, error) {
+	if h.redis == nil {
+		return nil, errReportQueueUnavailable
+	}
 	now := time.Now()
 	since := now.Add(-reportWindow)
 
@@ -331,16 +346,11 @@ func (h *NodeReportHandler) BuildAndPushForUser(ctx context.Context, userID stri
 		return nil, fmt.Errorf("could not build report")
 	}
 
-	if h.redis != nil {
-		if err := h.redis.LPush(ctx, nodeStatusReportKey, data).Err(); err != nil {
-			return nil, fmt.Errorf("could not queue report")
-		}
-		log.Printf("[INFO] node status report queued for user %s: active=%d alerts=%d nodes=%d",
-			userID, activeCount, nodesWithAlerts, len(metricas))
-	} else {
-		log.Printf("[WARN] node status report not queued (redis unavailable) for user %s: active=%d alerts=%d nodes=%d",
-			userID, activeCount, nodesWithAlerts, len(metricas))
+	if err := h.redis.LPush(ctx, nodeStatusReportKey, data).Err(); err != nil {
+		return nil, fmt.Errorf("could not queue report")
 	}
+	log.Printf("[INFO] node status report queued for user %s: active=%d alerts=%d nodes=%d",
+		userID, activeCount, nodesWithAlerts, len(metricas))
 
 	return map[string]any{
 		"status":        "queued",
