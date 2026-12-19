@@ -22,7 +22,7 @@ services:
       retries: 10
 
   migrate:
-    image: ghcr.io/arturo-enriquez-v/autohost-cloud-api:latest
+    image: ghcr.io/arturo-enriquez-v/autohost-cloud-api:${AUTOHOST_VERSION:-latest}
     container_name: autohost-migrate
     depends_on:
       postgres:
@@ -33,7 +33,7 @@ services:
     restart: "no"
 
   api:
-    image: ghcr.io/arturo-enriquez-v/autohost-cloud-api:latest
+    image: ghcr.io/arturo-enriquez-v/autohost-cloud-api:${AUTOHOST_VERSION:-latest}
     container_name: autohost-api
     restart: unless-stopped
     user: "0:0"
@@ -79,7 +79,7 @@ services:
       - ${AUTOHOST_LOCAL_AGENT_DIR:-/etc/autohost}:/etc/autohost
 
   web:
-    image: ghcr.io/arturo-enriquez-v/autohost-cloud-lite:latest
+    image: ghcr.io/arturo-enriquez-v/autohost-cloud-lite:${AUTOHOST_VERSION:-latest}
     container_name: autohost-web
     restart: unless-stopped
     depends_on:

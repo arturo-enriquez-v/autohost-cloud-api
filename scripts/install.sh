@@ -2,9 +2,20 @@
 # ==============================================================================
 # AutoHost Self-Hosted 1-Click Installer
 # Installs Docker Compose stack (Postgres + API + Web) and the host Agent
+#
+#   curl -fsSL https://github.com/arturo-enriquez-v/autohost-cloud-api/releases/latest/download/install.sh | sudo bash
+#
+# Running it again upgrades to the latest release and keeps the existing .env.
+#   AUTOHOST_VERSION   Release of the panel (API + web) to install, e.g. v1.0.0; default: the latest
+#   AGENT_VERSION      Release of the agent, e.g. v1.18.0; default: the latest
 # ==============================================================================
 
 set -euo pipefail
+
+REPO_API="arturo-enriquez-v/autohost-cloud-api"
+REPO_AGENT="arturo-enriquez-v/autohost-agent"
+AUTOHOST_VERSION="${AUTOHOST_VERSION:-}"
+AGENT_VERSION="${AGENT_VERSION:-}"
 
 BOLD='\033[1m'
 GREEN='\033[0;32m'
@@ -47,7 +58,7 @@ EOF
 check_root() {
     if [[ $EUID -ne 0 ]]; then
         error "This script must be run as root or with sudo:"
-        echo "  sudo curl -fsSL https://raw.githubusercontent.com/mazapanuwu13/autohost-cloud-api/develop/scripts/install.sh | bash"
+        echo "  curl -fsSL https://github.com/${REPO_API}/releases/latest/download/install.sh | sudo bash"
         exit 1
     fi
 }
@@ -76,6 +87,43 @@ detect_arch() {
             ;;
     esac
     info "Detected system: Linux ($ARCH)"
+}
+
+# 2b. Release resolution
+# The latest tag comes from the github.com redirect (/releases/latest -> /releases/tag/<tag>) rather than
+# api.github.com, which allows only 60 anonymous requests an hour.
+latest_tag() {
+    local url
+    url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null) || return 1
+    case "$url" in
+        */releases/tag/*) echo "${url##*/}" ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_versions() {
+    if [[ -z "$AUTOHOST_VERSION" ]]; then
+        AUTOHOST_VERSION=$(latest_tag "$REPO_API") || {
+            error "Could not find the latest AutoHost release. Set AUTOHOST_VERSION (e.g. v1.0.0) and retry."
+            exit 1
+        }
+    fi
+    if [[ -z "$AGENT_VERSION" ]]; then
+        AGENT_VERSION=$(latest_tag "$REPO_AGENT") || {
+            error "Could not find the latest agent release. Set AGENT_VERSION (e.g. v1.18.0) and retry."
+            exit 1
+        }
+    fi
+    info "Installing AutoHost ${AUTOHOST_VERSION} with agent ${AGENT_VERSION}"
+}
+
+# set_env KEY VALUE FILE: replaces KEY's line, or appends it.
+set_env() {
+    if grep -q "^$1=" "$3"; then
+        sed -i "s|^$1=.*|$1=$2|" "$3"
+    else
+        echo "$1=$2" >> "$3"
+    fi
 }
 
 # 3. Detect primary host IP address, hostname, and Tailscale VPN
@@ -338,6 +386,8 @@ write_configuration() {
         pg_pass=$(openssl rand -hex 16 2>/dev/null || date +%s%N | sha256sum | head -c 32)
         local jwt_secret
         jwt_secret=$(openssl rand -hex 32 2>/dev/null || date +%s%N | sha256sum | head -c 64)
+        local secrets_key
+        secrets_key=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 
         cat << EOF > "$env_file"
 # ==============================================================================
@@ -350,6 +400,11 @@ POSTGRES_PASSWORD=${pg_pass}
 POSTGRES_DB=autohost
 
 JWT_SECRET=${jwt_secret}
+# Encrypts stored credentials (connectors). Do not change it once set: what it encrypted becomes unreadable.
+SECRETS_ENCRYPTION_KEY=${secrets_key}
+
+# Release of the panel (API + web); the installer sets it, or change it and run: docker compose pull && docker compose up -d
+AUTOHOST_VERSION=${AUTOHOST_VERSION}
 
 ALLOW_REGISTRATION=false
 # Experimental features (comma-separated, or "all"): clusters = Docker Swarm and database clusters
@@ -376,6 +431,11 @@ EOF
         success "Generated fresh secrets in $env_file"
     else
         info "Preserving existing $env_file (syncing node hostname and Tailscale IP)"
+        set_env AUTOHOST_VERSION "$AUTOHOST_VERSION" "$env_file"
+        # An empty key never encrypted anything, so it is safe to set one now.
+        if ! grep -q "^SECRETS_ENCRYPTION_KEY=." "$env_file"; then
+            set_env SECRETS_ENCRYPTION_KEY "$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$env_file"
+        fi
         if ! grep -q "^AUTOHOST_STORAGE_DIR=" "$env_file"; then
             echo "AUTOHOST_STORAGE_DIR=${STORAGE_DIR}" >> "$env_file"
         else
@@ -402,91 +462,14 @@ EOF
         fi
     fi
 
-    info "Writing Docker Compose file ($compose_file)..."
-    cat << 'EOF' > "$compose_file"
-services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: autohost-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-autohost}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-autohost_secret}
-      POSTGRES_DB: ${POSTGRES_DB:-autohost}
-    command:
-      - "postgres"
-      - "-c"
-      - "shared_buffers=128MB"
-      - "-c"
-      - "max_connections=50"
-    volumes:
-      - ${AUTOHOST_STORAGE_DIR:-/var/lib/autohost}/postgres:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-autohost} -d ${POSTGRES_DB:-autohost}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  migrate:
-    image: ghcr.io/arturo-enriquez-v/autohost-cloud-api:latest
-    container_name: autohost-migrate
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-autohost}:${POSTGRES_PASSWORD:-autohost_secret}@postgres:5432/${POSTGRES_DB:-autohost}?sslmode=disable
-    entrypoint: ["/usr/local/bin/autohost-migrate", "up"]
-    restart: "no"
-
-  api:
-    image: ghcr.io/arturo-enriquez-v/autohost-cloud-api:latest
-    container_name: autohost-api
-    restart: unless-stopped
-    user: "0:0"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-    ports:
-      - "${API_PORT:-8080}:8080"
-      - "${GRPC_PORT:-9090}:9090"
-    environment:
-      SERVICE_MODE: "all"
-      PORT: "8080"
-      GRPC_PORT: "9090"
-      DATABASE_URL: postgres://${POSTGRES_USER:-autohost}:${POSTGRES_PASSWORD:-autohost_secret}@postgres:5432/${POSTGRES_DB:-autohost}?sslmode=disable
-      JWT_SECRET: ${JWT_SECRET:-change_me_in_production_autohost_selfhosted_secret_32b}
-      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
-      EXPERIMENTAL_FEATURES: ${EXPERIMENTAL_FEATURES:-}
-      AUTO_ENROLL_LOCAL_NODE: ${AUTO_ENROLL_LOCAL_NODE:-true}
-      LOCAL_NODE_HOSTNAME: ${LOCAL_NODE_HOSTNAME:-}
-      LOCAL_NODE_IP: ${LOCAL_NODE_IP:-}
-      LOCAL_NODE_IP_VPN: ${LOCAL_NODE_IP_VPN:-}
-      AUTOHOST_STORAGE_DIR: /var/lib/autohost
-      AUTOHOST_LOCAL_AGENT_DIR: /etc/autohost
-      LOCAL_AGENT_GRPC_ADDRESS: ${LOCAL_AGENT_GRPC_ADDRESS:-127.0.0.1:9090}
-      # URL nodes and guest VMs use to reach the API; empty = the local node's VPN/LAN IP on API_PORT
-      API_PUBLIC_URL: ${API_PUBLIC_URL:-}
-      API_PORT: ${API_PORT:-8080}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-    volumes:
-      - ${AUTOHOST_STORAGE_DIR:-/var/lib/autohost}:/var/lib/autohost
-      - ${AUTOHOST_LOCAL_AGENT_DIR:-/etc/autohost}:/etc/autohost
-
-  web:
-    image: ghcr.io/arturo-enriquez-v/autohost-cloud-lite:latest
-    container_name: autohost-web
-    restart: unless-stopped
-    depends_on:
-      - api
-    ports:
-      - "${WEB_PORT:-3000}:3000"
-    environment:
-      API_URL: ${INTERNAL_API_URL:-http://api:8080}
-      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:8080}
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
-EOF
+    info "Downloading the Docker Compose file of ${AUTOHOST_VERSION} ($compose_file)..."
+    local compose_url="https://github.com/${REPO_API}/releases/download/${AUTOHOST_VERSION}/docker-compose.selfhosted.yml"
+    if ! curl -fsSL "$compose_url" -o "$compose_file.new"; then
+        rm -f "$compose_file.new"
+        error "Could not download $compose_url"
+        exit 1
+    fi
+    mv "$compose_file.new" "$compose_file"
 }
 
 # 7. Start Docker Compose Stack
@@ -528,48 +511,43 @@ start_compose() {
 install_agent() {
     info "Configuring AutoHost Agent on host..."
 
-    # Check if binary already installed
+    # The installer's own binary is replaced when it is not the wanted release; one installed elsewhere
+    # (e.g. built from source) is left alone.
     local agent_bin="/usr/local/bin/autohost-agent"
-    if [[ ! -x "$agent_bin" ]]; then
-        if command -v autohost-agent &>/dev/null; then
-            agent_bin="$(command -v autohost-agent)"
-            info "Found existing agent binary at $agent_bin"
-        else
-            info "Downloading autohost-agent ($ARCH)..."
-            local download_url=""
-            # Try latest release assets from GitHub
-            local release_tag
-            release_tag=$(curl -sSL "https://api.github.com/repos/arturo-enriquez-v/autohost-agent/releases/latest" 2>/dev/null | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' || true)
-            if [[ -z "$release_tag" ]]; then
-                release_tag="v1.11.0"
-            fi
-
+    local agent_updated=false
+    local current=""
+    [[ -x "$agent_bin" ]] && current=$("$agent_bin" --version 2>/dev/null | awk '{print $2}' || true)
+    if [[ ! -x "$agent_bin" ]] && command -v autohost-agent &>/dev/null; then
+        agent_bin="$(command -v autohost-agent)"
+        info "Found existing agent binary at $agent_bin"
+    elif [[ -n "$current" && "${current#v}" == "${AGENT_VERSION#v}" ]]; then
+        info "autohost-agent ${AGENT_VERSION} is already installed"
+    else
+            info "Downloading autohost-agent ${AGENT_VERSION} ($ARCH)..."
             local tmp_dir
             tmp_dir=$(mktemp -d)
-            local tar_name="autohost-agent_${release_tag#v}_linux_${ARCH}.tar.gz"
-            local tar_url="https://github.com/arturo-enriquez-v/autohost-agent/releases/download/${release_tag}/${tar_name}"
-
-            if curl -fsSL "$tar_url" -o "$tmp_dir/agent.tar.gz" 2>/dev/null; then
-                tar -xzf "$tmp_dir/agent.tar.gz" -C "$tmp_dir"
-                local found_bin
-                found_bin=$(find "$tmp_dir" -type f -name "autohost-agent" | head -n1)
-                if [[ -n "$found_bin" ]]; then
-                    install -m 755 "$found_bin" /usr/local/bin/autohost-agent
+            local asset="autohost-agent-linux-${ARCH}"
+            local base="https://github.com/${REPO_AGENT}/releases/download/${AGENT_VERSION}"
+            # GoReleaser names the checksums file without the "v".
+            if curl -fsSL "$base/$asset" -o "$tmp_dir/$asset" &&
+                curl -fsSL "$base/checksums_${AGENT_VERSION#v}.txt" -o "$tmp_dir/checksums.txt"; then
+                local expected actual
+                expected=$(grep -E "[[:space:]]${asset}\$" "$tmp_dir/checksums.txt" | awk '{print $1}' || true)
+                actual=$(sha256sum "$tmp_dir/$asset" | awk '{print $1}')
+                if [[ -n "$expected" && "$expected" == "$actual" ]]; then
+                    install -m 755 "$tmp_dir/$asset" /usr/local/bin/autohost-agent
                     agent_bin="/usr/local/bin/autohost-agent"
+                    agent_updated=true
+                else
+                    rm -rf "$tmp_dir"
+                    error "The agent's checksum does not match its release: not installing it."
+                    exit 1
                 fi
             else
-                # Fallback to direct raw binary if tarball not matching
-                local bin_url="https://github.com/arturo-enriquez-v/autohost-agent/releases/download/${release_tag}/autohost-agent-linux-${ARCH}"
-                if curl -fsSL "$bin_url" -o /usr/local/bin/autohost-agent 2>/dev/null; then
-                    chmod +x /usr/local/bin/autohost-agent
-                    agent_bin="/usr/local/bin/autohost-agent"
-                else
-                    warn "Could not automatically download precompiled binary for autohost-agent."
-                    warn "If compiling from source, place the binary in /usr/local/bin/autohost-agent."
-                fi
+                warn "Could not download autohost-agent ${AGENT_VERSION} for ${ARCH}."
+                warn "If compiling from source, place the binary in /usr/local/bin/autohost-agent."
             fi
             rm -rf "$tmp_dir"
-        fi
     fi
 
     # Setup systemd service
@@ -592,6 +570,9 @@ WantedBy=multi-user.target
 EOF
 
     systemctl daemon-reload
+    if [[ "$agent_updated" == true ]] && systemctl is-active --quiet autohost-agent; then
+        systemctl restart autohost-agent
+    fi
     if systemctl enable --now autohost-agent; then
         success "autohost-agent service enabled and started."
     else
@@ -604,6 +585,7 @@ main() {
     banner
     check_root
     detect_arch
+    resolve_versions
     detect_ip
     detect_storage
     check_dependencies
@@ -640,6 +622,7 @@ main() {
     echo ""
     echo -e "To manage containers:  ${BOLD}cd $INSTALL_DIR && $DOCKER_COMPOSE_CMD ps${NC}"
     echo -e "To view agent logs:    ${BOLD}journalctl -u autohost-agent -f${NC}"
+    echo -e "To upgrade:            run this installer again (it keeps $INSTALL_DIR/.env)"
     echo -e "${GREEN}${BOLD}========================================================================${NC}"
 }
 

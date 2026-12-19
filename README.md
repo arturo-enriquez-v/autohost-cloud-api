@@ -7,10 +7,17 @@ REST API para gestión de nodos distribuidos y agentes, construida con Go y Post
 Para desplegar AutoHost en tu servidor o Raspberry Pi con un solo comando (incluye base de datos, backend, frontend y agente local con auto-conexión y systemd):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mazapanuwu13/autohost-cloud-api/develop/scripts/install.sh | sudo bash
+curl -fsSL https://github.com/arturo-enriquez-v/autohost-cloud-api/releases/latest/download/install.sh | sudo bash
 ```
 
 Una vez finalizado, abre `http://<IP-DE-TU-SERVIDOR>:3000` para completar el asistente inicial y crear tu usuario administrador.
+
+Instala la última release estable. Para una concreta: `... | sudo AUTOHOST_VERSION=v1.0.0 bash` (y
+`AGENT_VERSION` para el agente). Para actualizar, vuelve a ejecutar el instalador: conserva el `.env` y cambia
+`AUTOHOST_VERSION`.
+
+Las releases se publican con `make release TAG=vX.Y.Z` desde `main` (etiqueta este repo y
+`autohost-cloud-lite`); el CI construye las imágenes y crea la release con el instalador cuando están listas.
 
 ---
 
