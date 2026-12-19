@@ -856,13 +856,18 @@ paths:
               schema:
                 $ref: "#/components/schemas/VerificationRequired"
         "400":
-          description: Malformed JSON, or email/password missing.
+          description: Malformed JSON, email/password missing, or a password of the wrong length.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-              example:
-                error: "email and password required"
+              examples:
+                missing:
+                  value:
+                    error: "email and password required"
+                weakPassword:
+                  value:
+                    error: "password must be 8 to 72 characters"
         "403":
           description: Public registration is disabled on this server.
           content:
@@ -9467,6 +9472,8 @@ components:
         password:
           type: string
           format: password
+          minLength: 8
+          maxLength: 72
         name:
           type: string
 

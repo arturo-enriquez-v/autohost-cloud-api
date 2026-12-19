@@ -81,6 +81,10 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		response.RespondError(w, http.StatusBadRequest, "email and password required")
 		return
 	}
+	if err := identity.ValidatePassword(in.Password); err != nil {
+		response.RespondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	pair, pending, err := h.service.RegisterAndIssue(in.Email, in.Name, in.Password, r.UserAgent(), clientIP(r))
 	if errors.Is(err, identity.ErrRegistrationDisabled) {
