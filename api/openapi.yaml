@@ -1028,6 +1028,124 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+  /v1/auth/forgot-password:
+    post:
+      tags: [Auth]
+      operationId: requestPasswordReset
+      summary: Email a password reset link
+      description: |
+        Sends a single-use link (valid 1 hour) to set a new password, replacing any previous one, at most
+        once a minute. It answers 202 whether or not the address has an account. Available only when the
+        server has SMTP configured (`password_reset` in setup-status). Rate limited per client IP (30/min)
+        and per email (10 per 15 min).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "202":
+          description: A link was sent if the address has an account.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sent:
+                    type: boolean
+              example:
+                sent: true
+        "400":
+          description: No email in the body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "email required"
+        "404":
+          description: Password reset is off on this server (no SMTP).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "password reset is not available on this server"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/auth/reset-password:
+    post:
+      tags: [Auth]
+      operationId: resetPassword
+      summary: Set a new password with a reset link
+      description: |
+        Consumes a reset link, sets the new password (8 to 72 characters), marks the email verified,
+        revokes every refresh token of the account and signs the user in. Rate limited per client IP
+        (30/min).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token:
+                  type: string
+                  maxLength: 256
+                  description: The token from the emailed link.
+                password:
+                  type: string
+                  minLength: 8
+                  maxLength: 72
+      responses:
+        "200":
+          description: Password changed; the user is signed in and other sessions are signed out.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          description: No token, a password of the wrong length, or a link that is unknown, used or expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalidLink:
+                  value:
+                    error: "invalid or expired reset link"
+                weakPassword:
+                  value:
+                    error: "password must be 8 to 72 characters"
+        "403":
+          description: The account is deactivated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "user account is deactivated"
+        "404":
+          description: Password reset is off on this server (no SMTP).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "password reset is not available on this server"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /v1/auth/refresh:
     post:
       tags: [Auth]
@@ -9327,6 +9445,9 @@ components:
         email_verification:
           type: boolean
           description: Whether new accounts must verify their email before signing in.
+        password_reset:
+          type: boolean
+          description: Whether users can reset a forgotten password by email (the server has SMTP).
 
     VerificationRequired:
       type: object

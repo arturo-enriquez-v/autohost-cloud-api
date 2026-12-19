@@ -79,7 +79,7 @@ func (s *AuthService) ConfigureEmailVerification(repo EmailVerificationRepositor
 	if required && sender == nil {
 		return errors.New("REQUIRE_EMAIL_VERIFICATION needs an SMTP server: set SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD and SMTP_FROM")
 	}
-	if required && strings.TrimSpace(strings.Split(os.Getenv("FRONTEND_URL"), ",")[0]) == "" {
+	if required && panelURL() == "" {
 		return errors.New("REQUIRE_EMAIL_VERIFICATION needs FRONTEND_URL, the panel address the verification links point to")
 	}
 	s.verify = &emailVerification{repo: repo, sender: sender, required: required, send: func(f func()) { go f() }}
@@ -105,7 +105,7 @@ func (s *AuthService) afterSignup(userID, email, name string, first bool) (pendi
 
 // sendVerification stores a new link for the user and emails it in the background.
 func (s *AuthService) sendVerification(userID, email, name string) error {
-	token, hash, err := newVerificationToken()
+	token, hash, err := newLinkToken()
 	if err != nil {
 		return err
 	}
@@ -163,7 +163,7 @@ func (s *AuthService) VerifyEmail(token, ua, ip string) (TokenPair, error) {
 	if s.verify == nil || strings.TrimSpace(token) == "" {
 		return TokenPair{}, ErrInvalidVerificationToken
 	}
-	userID, err := s.verify.repo.ConsumeVerificationToken(hashVerificationToken(token), s.now())
+	userID, err := s.verify.repo.ConsumeVerificationToken(hashLinkToken(token), s.now())
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -225,24 +225,34 @@ func (s *AuthService) trustOAuthEmail(existing *User) error {
 	return s.verify.repo.MarkEmailVerified(existing.ID)
 }
 
-func newVerificationToken() (token, hash string, err error) {
+// newLinkToken returns a random single-use token for an emailed link and the hash that is stored.
+func newLinkToken() (token, hash string, err error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return "", "", fmt.Errorf("verification token: %w", err)
+		return "", "", fmt.Errorf("link token: %w", err)
 	}
 	token = hex.EncodeToString(b)
-	return token, hashVerificationToken(token), nil
+	return token, hashLinkToken(token), nil
 }
 
-func hashVerificationToken(token string) string {
+func hashLinkToken(token string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
 	return hex.EncodeToString(sum[:])
 }
 
-// verificationLink is the panel page that verifies the token (the first FRONTEND_URL).
+// panelURL is the address of the panel that emailed links point to: the first FRONTEND_URL.
+func panelURL() string {
+	return strings.TrimRight(strings.TrimSpace(strings.Split(os.Getenv("FRONTEND_URL"), ",")[0]), "/")
+}
+
+// panelLink is a panel page carrying an emailed link's token.
+func panelLink(page, token string) string {
+	return panelURL() + page + "?token=" + url.QueryEscape(token)
+}
+
+// verificationLink is the panel page that verifies the token.
 func verificationLink(token string) string {
-	base := strings.TrimSpace(strings.Split(os.Getenv("FRONTEND_URL"), ",")[0])
-	return strings.TrimRight(base, "/") + "/verify-email?token=" + url.QueryEscape(token)
+	return panelLink("/verify-email", token)
 }
 
 func verificationEmail(to, name, link string) mailer.Message {

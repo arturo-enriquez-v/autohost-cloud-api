@@ -97,7 +97,9 @@ func TestRefuseRemoteServerWithoutSTARTTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &net.Dialer{}
-	m.dial = func(ctx context.Context, network, _ string) (net.Conn, error) { return d.DialContext(ctx, network, addr) }
+	m.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return d.DialContext(ctx, network, addr)
+	}
 	err = m.Send(context.Background(), Message{To: "ana@example.com", Subject: "x", Text: "x"})
 	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
 		t.Fatalf("err = %v, want a refusal without STARTTLS", err)

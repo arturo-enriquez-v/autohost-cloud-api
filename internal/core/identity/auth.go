@@ -27,6 +27,8 @@ type SetupStatus struct {
 	GoogleOAuthEnabled bool `json:"google_oauth_enabled"`
 	// EmailVerification is true when new accounts must confirm their address before signing in.
 	EmailVerification bool `json:"email_verification"`
+	// PasswordReset is true when users can reset a forgotten password by email.
+	PasswordReset bool `json:"password_reset"`
 }
 
 // TokenPair holds the access and refresh tokens issued after authentication.
@@ -86,6 +88,8 @@ type AuthService struct {
 
 	// verify is the email verification setup (ConfigureEmailVerification); nil leaves it out.
 	verify *emailVerification
+	// reset is the password reset setup (ConfigurePasswordReset); nil turns it off.
+	reset *passwordReset
 }
 
 // refreshGracePeriod is how long a consumed refresh token may be re-presented to receive the same rotated pair.
@@ -122,6 +126,7 @@ func (s *AuthService) GetSetupStatus() (*SetupStatus, error) {
 		AllowRegistration:  needsSetup || isRegistrationExplicitlyAllowed(),
 		GoogleOAuthEnabled: strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "",
 		EmailVerification:  s.EmailVerificationRequired(),
+		PasswordReset:      s.PasswordResetEnabled(),
 	}, nil
 }
 

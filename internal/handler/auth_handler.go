@@ -41,6 +41,8 @@ func (h *AuthHandler) Routes() chi.Router {
 	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/login", h.Login)
 	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/verify-email", h.VerifyEmail)
 	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/resend-verification", h.ResendVerification)
+	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/forgot-password", h.ForgotPassword)
+	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/reset-password", h.ResetPassword)
 	r.With(middleware.RateLimitByIP(refreshIPLimiter)).Post("/refresh", h.Refresh)
 	r.Post("/logout", h.Logout)
 	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/oauth/google", h.OAuthGoogle)
@@ -367,4 +369,60 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return ip
+}
+
+// ForgotPassword emails a password reset link. It answers the same whether or not the address has an
+// account.
+// POST /v1/auth/forgot-password
+func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Email) == "" {
+		response.RespondError(w, http.StatusBadRequest, "email required")
+		return
+	}
+	if !h.service.PasswordResetEnabled() {
+		response.RespondError(w, http.StatusNotFound, identity.ErrPasswordResetUnavailable.Error())
+		return
+	}
+	if ok, retry := loginAccountLimiter.Allow("reset:" + strings.ToLower(strings.TrimSpace(in.Email))); !ok {
+		middleware.WriteRateLimited(w, retry)
+		return
+	}
+	if err := h.service.RequestPasswordReset(in.Email); err != nil {
+		log.Printf("[ERROR] forgot password: %v", err)
+	}
+	response.RespondJSON(w, http.StatusAccepted, map[string]bool{"sent": true})
+}
+
+// ResetPassword sets a new password with a reset link, signs out every other session and signs in.
+// POST /v1/auth/reset-password
+func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Token) == "" || len(in.Token) > 256 {
+		response.RespondError(w, http.StatusBadRequest, "token required")
+		return
+	}
+	if err := identity.ValidatePassword(in.Password); err != nil {
+		response.RespondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pair, err := h.service.ResetPassword(in.Token, in.Password, r.UserAgent(), clientIP(r))
+	switch {
+	case errors.Is(err, identity.ErrPasswordResetUnavailable):
+		response.RespondError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, identity.ErrInvalidResetToken):
+		response.RespondError(w, http.StatusBadRequest, "invalid or expired reset link")
+	case errors.Is(err, identity.ErrUserDeactivated):
+		response.RespondError(w, http.StatusForbidden, "user account is deactivated")
+	case err != nil:
+		log.Printf("[ERROR] reset password: %v", err)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
+	default:
+		response.RespondJSON(w, http.StatusOK, pair)
+	}
 }
