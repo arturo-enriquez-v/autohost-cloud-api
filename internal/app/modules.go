@@ -25,6 +25,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/handler"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
 	"github.com/arturo/autohost-cloud-api/internal/platform/secretbox"
+	"github.com/arturo/autohost-cloud-api/internal/platform/mailer"
 	"github.com/arturo/autohost-cloud-api/internal/repository/postgres"
 	"github.com/arturo/autohost-cloud-api/internal/scheduler"
 	"github.com/redis/go-redis/v9"
@@ -33,6 +34,7 @@ import (
 
 var RepositoryModule = fx.Provide(
 	fx.Annotate(postgres.NewAuthRepository, fx.As(new(identity.AuthRepository))),
+	fx.Annotate(postgres.NewEmailVerificationRepository, fx.As(new(identity.EmailVerificationRepository))),
 	fx.Annotate(postgres.NewAPITokenRepository, fx.As(new(identity.APITokenRepository))),
 	fx.Annotate(postgres.NewOAuthRepository, fx.As(new(identity.OAuthRepository))),
 	fx.Annotate(postgres.NewRBACRepository, fx.As(new(identity.RBACRepository))),
@@ -72,7 +74,22 @@ var RepositoryModule = fx.Provide(
 )
 
 var ServiceModule = fx.Provide(
-	identity.NewAuthService,
+	// Email verification of new accounts (REQUIRE_EMAIL_VERIFICATION), with links sent over SMTP.
+	func(repo identity.AuthRepository, verify identity.EmailVerificationRepository) (*identity.AuthService, error) {
+		svc := identity.NewAuthService(repo)
+		smtp, err := mailer.FromEnv()
+		if err != nil {
+			return nil, err
+		}
+		var sender identity.EmailSender
+		if smtp != nil {
+			sender = smtp
+		}
+		if err := svc.ConfigureEmailVerification(verify, sender, identity.EmailVerificationRequiredFromEnv()); err != nil {
+			return nil, err
+		}
+		return svc, nil
+	},
 	identity.NewAPITokenService,
 	identity.NewOAuthService,
 	identity.NewRBACService,

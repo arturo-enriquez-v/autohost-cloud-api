@@ -829,6 +829,12 @@ paths:
       description: |
         Creates a user with email and password and returns a token pair. Allowed when the server has no
         users yet (the first user becomes the admin) or when `ALLOW_REGISTRATION=true`.
+
+        With `REQUIRE_EMAIL_VERIFICATION=true` (see `email_verification` in `GET /v1/auth/setup-status`),
+        a new account other than the first gets no session: it answers 202 and emails a link to the panel's
+        `/verify-email` page, which calls `POST /v1/auth/verify-email`. Signing up again with an address
+        that was never verified replaces that account's name and password and sends a new link, so only
+        the owner of the inbox can verify it.
       security: []
       requestBody:
         required: true
@@ -843,6 +849,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TokenPair"
+        "202":
+          description: Account created; it must verify its email before signing in.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationRequired"
         "400":
           description: Malformed JSON, or email/password missing.
           content:
@@ -903,6 +915,63 @@ paths:
               example:
                 error: "invalid credentials"
         "403":
+          description: |
+            The account has been deactivated by an admin (`user account is deactivated`), or it has not
+            verified its email yet (`email address not verified`; see `POST /v1/auth/resend-verification`).
+            Only answered once the password is right.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                deactivated:
+                  value:
+                    error: "user account is deactivated"
+                unverified:
+                  value:
+                    error: "email address not verified"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/auth/verify-email:
+    post:
+      tags: [Auth]
+      operationId: verifyEmail
+      summary: Verify an email address and sign in
+      description: |
+        Consumes the token of an emailed verification link (single use, valid 24 hours), marks the
+        account's address as verified and returns a token pair. Rate limited per client IP (30/min).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  maxLength: 256
+                  description: The `token` query parameter of the link.
+      responses:
+        "200":
+          description: Address verified; the user is signed in.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          description: No token, or the link is unknown, used or expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "invalid or expired verification link"
+        "403":
           description: The account has been deactivated by an admin.
           content:
             application/json:
@@ -914,6 +983,50 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /v1/auth/resend-verification:
+    post:
+      tags: [Auth]
+      operationId: resendEmailVerification
+      summary: Email a new verification link
+      description: |
+        Sends a new link to an account that has not verified its address, replacing the previous one, at
+        most once a minute. It answers 202 whether or not the address has such an account. Rate limited per
+        client IP (30/min) and per email (10 per 15 min).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "202":
+          description: A link was sent if the address needs one.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sent:
+                    type: boolean
+              example:
+                sent: true
+        "400":
+          description: No email in the body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "email required"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /v1/auth/refresh:
     post:
@@ -9211,6 +9324,17 @@ components:
         google_oauth_enabled:
           type: boolean
           description: Whether Google sign-in is configured on this server.
+        email_verification:
+          type: boolean
+          description: Whether new accounts must verify their email before signing in.
+
+    VerificationRequired:
+      type: object
+      required: [verification_required]
+      properties:
+        verification_required:
+          type: boolean
+          description: Always true. A link to verify the address was emailed to it.
 
     RegisterRequest:
       type: object

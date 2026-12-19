@@ -407,6 +407,15 @@ SECRETS_ENCRYPTION_KEY=${secrets_key}
 AUTOHOST_VERSION=${AUTOHOST_VERSION}
 
 ALLOW_REGISTRATION=false
+# Email verification for new accounts: set SMTP_* and FRONTEND_URL (the panel address in the links).
+# Some clouds block SMTP ports 25/465/587 (DigitalOcean does): use a provider on port 2525.
+REQUIRE_EMAIL_VERIFICATION=false
+FRONTEND_URL=
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USERNAME=
+SMTP_PASSWORD=
+SMTP_FROM=
 # Experimental features (comma-separated, or "all"): clusters = Docker Swarm and database clusters
 EXPERIMENTAL_FEATURES=
 AUTO_ENROLL_LOCAL_NODE=true

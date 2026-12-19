@@ -25,6 +25,8 @@ type SetupStatus struct {
 	NeedsSetup         bool `json:"needs_setup"`
 	AllowRegistration  bool `json:"allow_registration"`
 	GoogleOAuthEnabled bool `json:"google_oauth_enabled"`
+	// EmailVerification is true when new accounts must confirm their address before signing in.
+	EmailVerification bool `json:"email_verification"`
 }
 
 // TokenPair holds the access and refresh tokens issued after authentication.
@@ -81,6 +83,9 @@ type AuthService struct {
 	// the user out. Per-process only.
 	refreshGrace map[string]refreshGraceEntry
 	now          func() time.Time
+
+	// verify is the email verification setup (ConfigureEmailVerification); nil leaves it out.
+	verify *emailVerification
 }
 
 // refreshGracePeriod is how long a consumed refresh token may be re-presented to receive the same rotated pair.
@@ -116,6 +121,7 @@ func (s *AuthService) GetSetupStatus() (*SetupStatus, error) {
 		NeedsSetup:         needsSetup,
 		AllowRegistration:  needsSetup || isRegistrationExplicitlyAllowed(),
 		GoogleOAuthEnabled: strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "",
+		EmailVerification:  s.EmailVerificationRequired(),
 	}, nil
 }
 
@@ -148,44 +154,60 @@ func (s *AuthService) issueTokenPair(user *User, ua, ip string) (TokenPair, erro
 // En modo self-hosted, permite el registro libre del primer usuario (Setup Wizard)
 // y bloquea registros posteriores a menos que ALLOW_REGISTRATION=true.
 func (s *AuthService) Register(email, name, password string) (userID string, err error) {
+	userID, _, err = s.register(email, name, password)
+	return userID, err
+}
+
+// register creates the account; pending is true when it must verify its email before signing in.
+func (s *AuthService) register(email, name, password string) (userID string, pending bool, err error) {
 	s.signupMu.Lock()
 	defer s.signupMu.Unlock()
 
 	count, err := s.repo.CountUsers()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if count > 0 && !isRegistrationExplicitlyAllowed() {
-		return "", ErrRegistrationDisabled
+		return "", false, ErrRegistrationDisabled
 	}
 
 	existing, _ := s.repo.FindUserByEmail(email)
 	if existing != nil {
-		return "", ErrUserAlreadyExists
+		if ok, err := s.reclaimUnverified(existing, name, password); err != nil {
+			return "", false, err
+		} else if ok {
+			return existing.ID, true, nil
+		}
+		return "", false, ErrUserAlreadyExists
 	}
 
 	hash, err := platform.HashPassword(password)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	id, err := s.repo.CreateUser(email, name, hash)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	if count == 0 && s.onFirstUserCreated != nil {
 		s.onFirstUserCreated(id)
 	}
 
-	return id, nil
+	pending, err = s.afterSignup(id, email, name, count == 0)
+	if err != nil {
+		return "", false, err
+	}
+	return id, pending, nil
 }
 
-// RegisterAndIssue registra un nuevo usuario y emite tokens.
-func (s *AuthService) RegisterAndIssue(email, name, password, ua, ip string) (TokenPair, error) {
-	userID, err := s.Register(email, name, password)
-	if err != nil {
-		return TokenPair{}, err
+// RegisterAndIssue creates an account and signs it in. When the account must verify its email first,
+// pending is true and no tokens are issued: the link it was sent signs it in.
+func (s *AuthService) RegisterAndIssue(email, name, password, ua, ip string) (pair TokenPair, pending bool, err error) {
+	userID, pending, err := s.register(email, name, password)
+	if err != nil || pending {
+		return TokenPair{}, pending, err
 	}
 	role := RoleMember
 	if u, _ := s.repo.FindUserByID(userID); u != nil && u.Role != "" {
@@ -195,13 +217,13 @@ func (s *AuthService) RegisterAndIssue(email, name, password, ua, ip string) (To
 	}
 	access, err := platform.SignAccessToken(userID, email, name, role)
 	if err != nil {
-		return TokenPair{}, err
+		return TokenPair{}, false, err
 	}
 	rt, rtHash := platform.MakeRefreshPair()
 	if err := s.repo.StoreRefreshToken(userID, rtHash, ua, ip); err != nil {
-		return TokenPair{}, err
+		return TokenPair{}, false, err
 	}
-	return TokenPair{AccessToken: access, RefreshToken: rt}, nil
+	return TokenPair{AccessToken: access, RefreshToken: rt}, false, nil
 }
 
 // Login autentica a un usuario con email y contraseña.
@@ -221,6 +243,10 @@ func (s *AuthService) Login(email, password string) (*User, error) {
 
 	if err := platform.CheckPassword(*user.PasswordHash, password); err != nil {
 		return nil, ErrInvalidCredentials
+	}
+	// Only once the password is right, so the answer says nothing about accounts to someone guessing.
+	if err := s.checkVerified(user.ID); err != nil {
+		return nil, err
 	}
 
 	return user, nil
@@ -290,6 +316,9 @@ func (s *AuthService) RevokeToken(plainToken string) {
 func (s *AuthService) LoginOAuth(email, name, provider, providerID string) (*User, error) {
 	existing, _ := s.repo.FindUserByEmail(email)
 	if existing != nil {
+		if err := s.trustOAuthEmail(existing); err != nil {
+			return nil, err
+		}
 		return s.repo.FindOrCreateOAuthUser(email, name, provider, providerID)
 	}
 
@@ -311,6 +340,11 @@ func (s *AuthService) LoginOAuth(email, name, provider, providerID string) (*Use
 
 	if count == 0 && user != nil && s.onFirstUserCreated != nil {
 		s.onFirstUserCreated(user.ID)
+	}
+	if user != nil && s.verify != nil {
+		if err := s.verify.repo.MarkEmailVerified(user.ID); err != nil {
+			return nil, err
+		}
 	}
 
 	return user, nil

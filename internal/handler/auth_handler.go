@@ -39,6 +39,8 @@ func (h *AuthHandler) Routes() chi.Router {
 	r.Get("/setup-status", h.GetSetupStatus)
 	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/register", h.Register)
 	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/login", h.Login)
+	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/verify-email", h.VerifyEmail)
+	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/resend-verification", h.ResendVerification)
 	r.With(middleware.RateLimitByIP(refreshIPLimiter)).Post("/refresh", h.Refresh)
 	r.Post("/logout", h.Logout)
 	r.With(middleware.RateLimitByIP(authIPLimiter)).Post("/oauth/google", h.OAuthGoogle)
@@ -78,7 +80,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pair, err := h.service.RegisterAndIssue(in.Email, in.Name, in.Password, r.UserAgent(), clientIP(r))
+	pair, pending, err := h.service.RegisterAndIssue(in.Email, in.Name, in.Password, r.UserAgent(), clientIP(r))
 	if errors.Is(err, identity.ErrRegistrationDisabled) {
 		response.RespondError(w, http.StatusForbidden, "public registration is disabled on this server")
 		return
@@ -88,6 +90,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		log.Printf("[ERROR] register: %v", err)
 		response.RespondError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -96,6 +99,11 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		h.notificationSvc.PublishUserRegistered(in.Email, in.Name, "")
 	}
 
+	if pending {
+		// No session yet: the emailed link signs the account in.
+		response.RespondJSON(w, http.StatusAccepted, map[string]bool{"verification_required": true})
+		return
+	}
 	response.RespondJSON(w, http.StatusCreated, pair)
 }
 
@@ -116,6 +124,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		response.RespondError(w, http.StatusForbidden, "user account is deactivated")
 		return
 	}
+	if errors.Is(err, identity.ErrEmailNotVerified) {
+		response.RespondError(w, http.StatusForbidden, "email address not verified")
+		return
+	}
 	if errors.Is(err, identity.ErrInvalidCredentials) {
 		response.RespondError(w, http.StatusUnauthorized, "invalid credentials")
 		return
@@ -126,6 +138,54 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.RespondJSON(w, http.StatusOK, pair)
+}
+
+// VerifyEmail consumes an emailed verification link and signs the account in.
+// POST /v1/auth/verify-email
+func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Token) == "" || len(in.Token) > 256 {
+		response.RespondError(w, http.StatusBadRequest, "token required")
+		return
+	}
+	pair, err := h.service.VerifyEmail(in.Token, r.UserAgent(), clientIP(r))
+	if errors.Is(err, identity.ErrInvalidVerificationToken) {
+		response.RespondError(w, http.StatusBadRequest, "invalid or expired verification link")
+		return
+	}
+	if errors.Is(err, identity.ErrUserDeactivated) {
+		response.RespondError(w, http.StatusForbidden, "user account is deactivated")
+		return
+	}
+	if err != nil {
+		log.Printf("[ERROR] verify email: %v", err)
+		response.RespondError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	response.RespondJSON(w, http.StatusOK, pair)
+}
+
+// ResendVerification emails a new verification link. It answers the same whether or not the address has
+// an account that needs one.
+// POST /v1/auth/resend-verification
+func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Email) == "" {
+		response.RespondError(w, http.StatusBadRequest, "email required")
+		return
+	}
+	if ok, retry := loginAccountLimiter.Allow("verify:" + strings.ToLower(strings.TrimSpace(in.Email))); !ok {
+		middleware.WriteRateLimited(w, retry)
+		return
+	}
+	if err := h.service.ResendVerification(in.Email); err != nil {
+		log.Printf("[ERROR] resend verification: %v", err)
+	}
+	response.RespondJSON(w, http.StatusAccepted, map[string]bool{"sent": true})
 }
 
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {

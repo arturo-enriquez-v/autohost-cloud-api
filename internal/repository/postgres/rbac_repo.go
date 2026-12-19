@@ -72,8 +72,8 @@ func (r *RBACRepository) GetUserByEmail(email string) (*identity.User, error) {
 func (r *RBACRepository) CreateUserWithRole(email, name, passwordHash, role string, isActive bool, createdBy *string) (*identity.User, error) {
 	var model UserModel
 	err := r.db.GetContext(context.Background(), &model, `
-		INSERT INTO users (email, name, password_hash, role, is_active, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO users (email, name, password_hash, role, is_active, created_by, email_verified_at)
+		VALUES ($1, $2, $3, $4, $5, $6, now())
 		RETURNING id, email, name, avatar_url, role, is_active, created_by, password_hash, oauth_provider, oauth_provider_id, created_at, updated_at`,
 		email, name, passwordHash, role, isActive, createdBy)
 	if err != nil {
