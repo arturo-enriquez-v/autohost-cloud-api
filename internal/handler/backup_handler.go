@@ -456,6 +456,24 @@ func (h *BackupHandler) UploadReplicatedBackup(w http.ResponseWriter, r *http.Re
 	}
 	filename = filepath.Base(filename)
 
+	// Copies on this server's disk count against the node owner's plan: refuse when the archive does not
+	// fit, and stop reading once it passes what is left (uploads may not announce their size).
+	if h.nodeSvc != nil {
+		if n, err := h.nodeSvc.GetByID(nodeID); err == nil && n != nil && n.OwnerID != nil {
+			left, err := planLimits.Remaining(*n.OwnerID, identity.ResourceBackupStorage)
+			if err == nil && left != nil && r.ContentLength > *left {
+				err = planLimits.Check(*n.OwnerID, identity.ResourceBackupStorage, r.ContentLength)
+			}
+			if err != nil {
+				writeLimitError(w, err, identity.ResourceBackupStorage)
+				return
+			}
+			if left != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, *left)
+			}
+		}
+	}
+
 	baseDir := platform.BackupsDir()
 	if usage, err := platform.GetStorageUsage(baseDir); err == nil {
 		if usage.UsagePercent >= 98.0 {
@@ -484,6 +502,13 @@ func (h *BackupHandler) UploadReplicatedBackup(w http.ResponseWriter, r *http.Re
 
 	n, err := io.Copy(out, r.Body)
 	_ = out.Close()
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		_ = os.Remove(tmpPath)
+		log.Printf("[WARN] backup upload for record %s passes the owner's backup storage limit", recordID)
+		writeJSONError(w, "backup storage limit reached", http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		log.Printf("[ERROR] stream copy backup: %v", err)

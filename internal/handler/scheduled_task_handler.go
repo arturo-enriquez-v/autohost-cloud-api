@@ -114,6 +114,11 @@ func (h *ScheduledTaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Enabled:         enabled,
 	}
 
+	release, ok := acquireLimit(w, claims.UserID, identity.ResourceScheduledTasks, 1)
+	defer release()
+	if !ok {
+		return
+	}
 	created, err := h.service.Create(task)
 	if err != nil {
 		if errors.Is(err, jobs.ErrInvalidTaskData) {

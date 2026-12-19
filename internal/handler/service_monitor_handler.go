@@ -399,6 +399,12 @@ func (h *ServiceMonitorHandler) Create(w http.ResponseWriter, r *http.Request) {
 		AutoHealConfig:     req.AutoHealConfig,
 	}
 
+	// Monitors count against the node owner's plan, like the node itself.
+	release, ok := acquireLimit(w, ownerID, identity.ResourceServiceMonitors, 1)
+	defer release()
+	if !ok {
+		return
+	}
 	created, err := h.service.Create(monitor)
 	if err != nil {
 		log.Printf("[ERROR] service monitor: create on node %s: %v", req.NodeID, err)

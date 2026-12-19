@@ -236,7 +236,13 @@ tags:
       **Experimental**: only offered when the server's `EXPERIMENTAL_FEATURES` includes `clusters` (see
       `GET /v1/features`); otherwise every route answers 404.
   - name: Usage
-    description: Resource usage counters of the current user.
+    description: |
+      Resource usage of the current user and the limits of their plan. Plans exist only when an admin
+      creates them (hosted servers); users without a plan, and admins, have no limits.
+  - name: Plans
+    description: |
+      Plan management, admin only. A plan caps what its users can create or use; a null limit is
+      unlimited and 0 allows none. New accounts get the default plan.
   - name: Server
     description: What this server offers, for clients to adapt to it.
   - name: Alerts
@@ -1717,6 +1723,14 @@ paths:
                 $ref: "#/components/schemas/EnrollToken"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The plan of the caller has no room for another node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "node limit reached (3)"
         "500":
           description: The token could not be generated or stored.
           content:
@@ -1770,6 +1784,14 @@ paths:
                 $ref: "#/components/schemas/Error"
               example:
                 error: "token already used"
+        "403":
+          description: The plan of the token's owner has no room for another node; the token stays unused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "node limit reached (3)"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -4087,11 +4109,18 @@ paths:
         "401":
           $ref: "#/components/responses/NodeUnauthorized"
         "403":
-          description: The token's node does not match `nodeId` or the record's node.
+          description: The token's node does not match `nodeId` or the record's node, or the archive does not fit in the node owner's backup storage limit.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+              examples:
+                forbidden:
+                  value:
+                    error: "forbidden: node_id mismatch"
+                limitReached:
+                  value:
+                    error: "backup storage limit reached (1.0 GiB)"
         "404":
           $ref: "#/components/responses/BackupNotFound"
         "500":
@@ -5257,7 +5286,18 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ResourceForbidden"
+          description: The caller lacks `files:share` on the node, or their plan has no room for another share.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                forbidden:
+                  value:
+                    error: "forbidden"
+                limitReached:
+                  value:
+                    error: "file share limit reached (5)"
         "404":
           $ref: "#/components/responses/NodeIDNotFound"
         "500":
@@ -6619,7 +6659,18 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ResourceForbidden"
+          description: The caller lacks `logs:manage` on the node, or (when AI analysis is configured) their plan's monthly AI diagnostic quota is used up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                forbidden:
+                  value:
+                    error: "forbidden"
+                limitReached:
+                  value:
+                    error: "monthly AI diagnostic limit reached (20)"
         "404":
           $ref: "#/components/responses/NodeIDNotFound"
         "500":
@@ -7307,6 +7358,212 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /v1/admin/plans:
+    get:
+      tags: [Plans]
+      operationId: listPlans
+      summary: List plans
+      description: Admin only. Every plan with its limits and how many users have it.
+      responses:
+        "200":
+          description: The plans.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Plan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [Plans]
+      operationId: createPlan
+      summary: Create a plan
+      description: Admin only. Marking it default makes new accounts get it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanInput"
+            example:
+              id: free
+              name: Free
+              is_default: true
+              limits:
+                max_nodes: 3
+                max_backup_storage_bytes: 1073741824
+                max_ai_diagnostics_month: 20
+                max_assistant_messages_day: 50
+      responses:
+        "201":
+          description: Plan created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        "400":
+          $ref: "#/components/responses/PlanBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "409":
+          description: A plan with this id already exists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "a plan with this id already exists"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/admin/plans/{planId}:
+    parameters:
+      - name: planId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Plans]
+      operationId: getPlan
+      summary: Get a plan
+      description: Admin only.
+      responses:
+        "200":
+          description: The plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "404":
+          $ref: "#/components/responses/PlanNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      tags: [Plans]
+      operationId: updatePlan
+      summary: Update a plan
+      description: |
+        Admin only. Replaces the name, description, default flag and every limit (a missing limit becomes
+        unlimited). New limits apply to the next creation; nothing that exists is removed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanInput"
+      responses:
+        "200":
+          description: Plan updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        "400":
+          $ref: "#/components/responses/PlanBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "404":
+          $ref: "#/components/responses/PlanNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [Plans]
+      operationId: deletePlan
+      summary: Delete a plan
+      description: Admin only. A plan that users still have cannot be deleted.
+      responses:
+        "204":
+          description: Plan deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "404":
+          $ref: "#/components/responses/PlanNotFound"
+        "409":
+          description: Users have this plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "plan is assigned to users: move them to another plan first"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/admin/users/{userId}/plan:
+    put:
+      tags: [Plans]
+      operationId: setUserPlan
+      summary: Assign a plan to a user
+      description: Admin only. A null `plan_id` removes the user's plan, which leaves them without limits.
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                plan_id:
+                  type: [string, "null"]
+            example:
+              plan_id: free
+      responses:
+        "200":
+          description: Plan assigned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id:
+                    type: string
+                  plan_id:
+                    type: [string, "null"]
+        "400":
+          description: Malformed JSON or unknown `plan_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "unknown plan_id"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "404":
+          description: No user with this ID.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "user not found"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /v1/plans:
     get:
       tags: [Usage]
@@ -7589,6 +7846,14 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller's plan's daily assistant message quota is used up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "daily assistant message limit reached (50)"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -8287,7 +8552,18 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/ResourceForbidden"
+          description: The caller lacks `monitors:manage` on the node, or the node owner's plan has no room for another monitor.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                forbidden:
+                  value:
+                    error: "forbidden"
+                limitReached:
+                  value:
+                    error: "service monitor limit reached (10)"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -8592,7 +8868,18 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: The caller lacks the permission on the node or the command, or their plan has no room for another task.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                forbidden:
+                  value:
+                    error: "forbidden"
+                limitReached:
+                  value:
+                    error: "scheduled task limit reached (10)"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -9315,6 +9602,30 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: "internal error"
+    AdminOnly:
+      description: The caller is not an admin.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "forbidden: admin only"
+    PlanNotFound:
+      description: No plan with this id.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "plan not found"
+    PlanBadRequest:
+      description: Malformed JSON or an invalid plan.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "invalid plan: id must be 1 to 32 lowercase letters, digits or dashes"
     TooManyRequests:
       description: Rate limit exceeded.
       headers:
@@ -9419,9 +9730,7 @@ components:
           example:
             error: "failed to get notifications summary"
     Usage:
-      description: |
-        Your usage. A counter that cannot be read is reported as 0, so this endpoint does not fail on database
-        errors.
+      description: Your usage, your plan and its limits.
       content:
         application/json:
           schema:
@@ -12037,6 +12346,139 @@ components:
         ai_diagnostics_this_month:
           type: integer
           description: Log diagnostics you requested this calendar month (UTC).
+        plan:
+          description: Your plan; null when you have none.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [id, name]
+              properties:
+                id:
+                  type: string
+                name:
+                  type: string
+        unlimited:
+          type: boolean
+          description: True when no limit applies to you (no plan, or you are an admin).
+        limits:
+          type: object
+          description: Use and limit of each limited resource.
+          properties:
+            nodes:
+              $ref: "#/components/schemas/ResourceUsage"
+            scheduled_tasks:
+              $ref: "#/components/schemas/ResourceUsage"
+            service_monitors:
+              $ref: "#/components/schemas/ResourceUsage"
+            file_shares:
+              $ref: "#/components/schemas/ResourceUsage"
+            backup_storage:
+              $ref: "#/components/schemas/ResourceUsage"
+            ai_diagnostics:
+              $ref: "#/components/schemas/ResourceUsage"
+            assistant_messages:
+              $ref: "#/components/schemas/ResourceUsage"
+
+    ResourceUsage:
+      type: object
+      required: [used, limit]
+      properties:
+        used:
+          type: integer
+          format: int64
+          description: |
+            What you have now (bytes of backup copies on this server for `backup_storage`), or what you used
+            this month (`ai_diagnostics`) or today (`assistant_messages`), in UTC.
+        limit:
+          type: [integer, "null"]
+          format: int64
+          description: The cap; null when unlimited.
+
+    PlanLimits:
+      type: object
+      description: A null (or missing) limit is unlimited; 0 allows none.
+      properties:
+        max_nodes:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: Nodes the user owns. Checked when an enrollment token is created and when a node enrolls.
+        max_scheduled_tasks:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: Scheduled tasks the user created.
+        max_service_monitors:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: Service monitors on the user's nodes.
+        max_file_shares:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: File shares the user created.
+        max_backup_storage_bytes:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: |
+            Bytes of backup copies of the user's nodes kept on this server's disk. With 0, backups stay on
+            their node (and replica node) only.
+        max_ai_diagnostics_month:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: AI-analyzed log diagnostics per calendar month (only counted when AI analysis is configured).
+        max_assistant_messages_day:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+          description: Messages to the built-in assistant per calendar day.
+
+    PlanInput:
+      type: object
+      required: [name]
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,31}$"
+          description: Slug of the plan; required when creating, ignored when updating.
+        name:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        is_default:
+          type: boolean
+          description: Make it the plan new accounts get (the previous default stops being one).
+        limits:
+          $ref: "#/components/schemas/PlanLimits"
+
+    Plan:
+      type: object
+      required: [id, name, description, is_default, limits, users_count, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        is_default:
+          type: boolean
+        limits:
+          $ref: "#/components/schemas/PlanLimits"
+        users_count:
+          type: integer
+          description: Users with this plan.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
 
     NodeAlertConfigRequest:
       type: object

@@ -89,11 +89,26 @@ func (h *LogDiagnosticHandler) Collect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An AI-analyzed diagnostic costs the operator a model call: it counts against the monthly quota.
+	metered := h.service.AIEnabled()
+	if metered {
+		release, ok := acquireLimit(w, claims.UserID, identity.ResourceAIDiagnostics, 1)
+		defer release()
+		if !ok {
+			return
+		}
+	}
+
 	// Create the pending diagnostic record.
 	diagnostic, err := h.service.RequestCollection(r.Context(), claims.UserID, req)
 	if err != nil {
 		writeDiagnosticError(w, "request collection", err)
 		return
+	}
+	if metered {
+		if err := planLimits.RecordUse(claims.UserID, identity.ResourceAIDiagnostics); err != nil {
+			log.Printf("[ERROR] record AI diagnostic use for user %s: %v", claims.UserID, err)
+		}
 	}
 
 	// Dispatch the collection command to the agent.

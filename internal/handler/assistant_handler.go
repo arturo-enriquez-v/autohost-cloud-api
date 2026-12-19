@@ -181,6 +181,11 @@ func (h *AssistantHandler) Chat(w http.ResponseWriter, r *http.Request) {
 		response.RespondError(w, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
+	// Each message costs the operator model calls: it counts against the daily quota.
+	if err := planLimits.Use(claims.UserID, identity.ResourceAssistantMessages); err != nil {
+		writeLimitError(w, err, identity.ResourceAssistantMessages)
+		return
+	}
 
 	caller := mcpserver.Caller{Authorization: callerAuthorization(r), RemoteAddr: r.RemoteAddr}
 	exec := func(ctx context.Context, operationID string, params map[string]any, body any) (*mcpserver.Result, error) {

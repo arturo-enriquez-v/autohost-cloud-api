@@ -272,6 +272,11 @@ func (h *PublicShareHandler) CreateShare(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	release, ok := acquireLimit(w, claims.UserID, identity.ResourceFileShares, 1)
+	defer release()
+	if !ok {
+		return
+	}
 	share, password, err := h.gw.CreateShare(network.NewShareInput{
 		OwnerID: claims.UserID, NodeID: targetNode.ID, NodeName: targetNode.Hostname,
 		FolderPath: req.FolderPath, Title: req.Title, Permission: req.Permission,

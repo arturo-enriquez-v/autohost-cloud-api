@@ -31,7 +31,7 @@ func TestDependencyGraph(t *testing.T) {
 	for mode, invokes := range modes {
 		t.Run(mode, func(t *testing.T) {
 			// Invoked in every mode, as in cmd/api.
-			invokes = append([]any{app.WireBackupReplication, app.WireAppMigrations, app.WireDBReplication}, invokes...)
+			invokes = append([]any{app.WireBackupReplication, app.WirePlanLimits, app.WireAppMigrations, app.WireDBReplication}, invokes...)
 			err := fx.ValidateApp(
 				fx.Provide(app.ProvideDB),
 				app.RepositoryModule,

@@ -265,6 +265,7 @@ func NewRouter(p RouterParams) *chi.Mux {
 			r.Mount("/assistant", p.AssistantHandler.Routes())
 		}
 		r.Mount("/plans", p.PlanHandler.Routes())
+		r.Mount("/admin", p.PlanHandler.AdminRoutes())
 		r.Mount("/service-monitors", p.ServiceMonitorHandler.Routes())
 		r.Mount("/caddy-routes", p.CaddyRouteHandler.Routes())
 		r.Mount("/cloudflare-tunnel", p.CloudflareTunnelHandler.Routes())

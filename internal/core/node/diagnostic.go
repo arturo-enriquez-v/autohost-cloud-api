@@ -152,6 +152,11 @@ var (
 	ErrInvalidCollection    = errors.New("invalid collection request")
 )
 
+// AIEnabled reports whether diagnostics are analyzed by the AI model (and so count against plan quotas).
+func (s *LogDiagnosticService) AIEnabled() bool {
+	return s != nil && s.aiAnalyzer != nil && s.aiAnalyzer.IsConfigured()
+}
+
 // RequestCollection creates a pending diagnostic record and returns the
 // request ID that should be sent to the agent via gRPC.
 func (s *LogDiagnosticService) RequestCollection(ctx context.Context, userID string, req CollectRequest) (*LogDiagnostic, error) {

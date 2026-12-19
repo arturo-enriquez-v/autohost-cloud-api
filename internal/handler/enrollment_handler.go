@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/infra"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
@@ -70,6 +71,11 @@ func (h *EnrollmentHandler) CreateEnrollToken(w http.ResponseWriter, r *http.Req
 	claims := middleware.GetClaims(r.Context())
 	if claims == nil || claims.UserID == "" {
 		response.RespondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	// Checked again when the node enrolls: the token may be used after other nodes were added.
+	if !checkLimit(w, claims.UserID, identity.ResourceNodes, 1) {
 		return
 	}
 
@@ -162,6 +168,13 @@ func (h *EnrollmentHandler) EnrollNode(w http.ResponseWriter, r *http.Request) {
 
 	if time.Now().After(enroll.ExpiresAt) {
 		response.RespondError(w, http.StatusUnauthorized, "token expired")
+		return
+	}
+
+	// The owner's plan must have room for another node; the token stays unused if not.
+	release, ok := acquireLimit(w, enroll.UserID, identity.ResourceNodes, 1)
+	defer release()
+	if !ok {
 		return
 	}
 

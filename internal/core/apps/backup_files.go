@@ -61,6 +61,13 @@ type BackupFileManager struct {
 	files SharedFileOps
 	// backupsDir returns the parent-server directory that may hold archives (platform.BackupsDir).
 	backupsDir func() string
+	// parentQuota, when set, refuses a copy on the parent disk that the node owner's plan has no room for.
+	parentQuota func(nodeID string, sizeBytes int64) error
+}
+
+// SetParentQuota sets the check run before copying an archive to the parent disk.
+func (m *BackupFileManager) SetParentQuota(check func(nodeID string, sizeBytes int64) error) {
+	m.parentQuota = check
 }
 
 func NewBackupFileManager(svc *BackupService, nodes BackupNodeLookup, files SharedFileOps) *BackupFileManager {
@@ -142,7 +149,13 @@ func (m *BackupFileManager) ReplicateAfterJob(jobID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
-	// 1. Pull to the parent disk (local_and_parent).
+	// 1. Pull to the parent disk (local_and_parent), if the owner's plan has room for it.
+	if needsParentCopy && m.parentQuota != nil {
+		if err := m.parentQuota(rec.NodeID, rec.FileSizeBytes); err != nil {
+			log.Printf("[WARN] backup %s stays on its node only: %v", rec.ID, err)
+			needsParentCopy = false
+		}
+	}
 	if needsParentCopy {
 		targetDir, targetPath := m.ParentArchiveLocation(rec.NodeID, rec.ContainerName, filename)
 		sizeBytes, err := m.files.PullNodeSharedFileToLocal(ctx, baseURL, srcNode, srcRelPath, targetPath)
