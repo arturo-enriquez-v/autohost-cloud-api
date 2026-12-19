@@ -145,7 +145,7 @@ cleanup() {
     echo -e "${GREEN}${BOLD}========================================================================${NC}"
     echo ""
     echo -e "You can now run a fresh installation at any time with:"
-    echo -e "  ${BOLD}curl -fsSL https://raw.githubusercontent.com/mazapanuwu13/autohost-cloud-api/develop/scripts/install.sh | sudo bash${NC}"
+    echo -e "  ${BOLD}curl -fsSL https://github.com/arturo-enriquez-v/autohost-cloud-api/releases/latest/download/install.sh | sudo bash${NC}"
     echo ""
 }
 
