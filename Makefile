@@ -11,7 +11,7 @@ free-ports = for p in $(1); do pids=$$(lsof -t -i :$$p 2>/dev/null); [ -z "$$pid
 
 .PHONY: help dev dev-rest dev-grpc dev-split services services-down \
 	migrate-up migrate-down migrate-version migrate-force \
-	proto build build-all test docker docker-multiarch clean spec-check
+	proto build build-all test docker docker-multiarch clean spec-check release
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*## "} /^##@/{printf "\n\033[1m%s\033[0m\n", substr($$0,5)} \
@@ -90,6 +90,11 @@ spec-check: ## Check api/openapi.yaml: router coverage, refs and Redocly lint
 	@go test ./internal/server -run 'TestOpenAPI' -count=1 >/dev/null || { echo "OpenAPI tests failed (go test ./internal/server -run TestOpenAPI)"; exit 1; }
 	@echo "==> Redocly lint"
 	@npx -y @redocly/cli@2.90.0 lint api/openapi.yaml >/dev/null 2>&1 || { echo "Spec lint failed (npx @redocly/cli lint api/openapi.yaml)"; exit 1; }
+
+##@ Release
+
+release: ## Tag a self-hosted release on this repo and ../autohost-cloud-lite, at main (TAG=v1.2.3)
+	@scripts/release.sh "$(TAG)"
 
 ##@ Lab (runs in ../autohost-agent, see `make -C ../autohost-agent help`)
 

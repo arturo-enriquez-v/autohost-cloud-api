@@ -43,11 +43,17 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # Branches publish :develop or :main and :sha-<commit>. Only a release tag vX.Y.Z publishes
+          # :vX.Y.Z, :X.Y.Z and :X.Y, and :latest unless it is a pre-release (vX.Y.Z-rc.1).
+          flavor: |
+            latest=false
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
-            type=ref,event=tag
             type=ref,event=branch
             type=sha,format=short
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
