@@ -426,6 +426,11 @@ func (s *PlanService) ListPlans() ([]*Plan, error) { return s.repo.ListPlans() }
 
 func (s *PlanService) GetPlan(id string) (*Plan, error) { return s.repo.GetPlan(id) }
 
+// GetUserPlan returns a user's role and plan; nil, nil for an unknown user.
+func (s *PlanService) GetUserPlan(userID string) (*UserPlan, error) {
+	return s.repo.GetUserPlan(userID)
+}
+
 func (s *PlanService) CreatePlan(in PlanInput) (*Plan, error) {
 	if err := validatePlan(&in, true); err != nil {
 		return nil, err

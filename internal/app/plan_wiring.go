@@ -8,12 +8,17 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/handler"
+	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
 )
 
 // WirePlanLimits makes the handlers enforce plan limits and counts the backup copies on this server's disk
-// for the backup storage limit. It is invoked in every SERVICE_MODE.
-func WirePlanLimits(plans *identity.PlanService, nodes *node.NodeService) {
+// for the backup storage limit. It is invoked in every SERVICE_MODE, and refuses to start with a
+// BILLING_SERVICE_TOKEN too short to be safe.
+func WirePlanLimits(plans *identity.PlanService, nodes *node.NodeService) error {
+	if err := middleware.CheckServiceTokenConfig(); err != nil {
+		return err
+	}
 	plans.RegisterCounter(identity.ResourceBackupStorage, func(userID string) (int64, error) {
 		owned, err := nodes.GetByOwner(userID)
 		if err != nil {
@@ -26,6 +31,7 @@ func WirePlanLimits(plans *identity.PlanService, nodes *node.NodeService) {
 		return apps.ParentStorageBytes(platform.BackupsDir(), ids)
 	})
 	handler.UsePlanLimits(plans)
+	return nil
 }
 
 // parentQuota refuses a copy on the parent disk that the node owner's plan has no room for.

@@ -68,6 +68,19 @@ func (l *RateLimiter) Allow(key string) (bool, time.Duration) {
 	return true, 0
 }
 
+// Peek reports whether key is still within the limit without recording an event, for limiters that only
+// count failures.
+func (l *RateLimiter) Peek(key string) (bool, time.Duration) {
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.buckets[key]
+	if !ok || now.Sub(b.start) >= l.window || b.count < l.limit {
+		return true, 0
+	}
+	return false, b.start.Add(l.window).Sub(now)
+}
+
 // WriteRateLimited writes a 429 response with a Retry-After header.
 func WriteRateLimited(w http.ResponseWriter, retryAfter time.Duration) {
 	secs := int(retryAfter.Seconds()) + 1

@@ -194,6 +194,7 @@ var HandlerModule = fx.Provide(
 	handler.NewScheduledTaskHandler,
 	handler.NewAlertEventHandler,
 	handler.NewPlanHandler,
+	handler.NewInternalBillingHandler,
 	handler.NewProjectHandler,
 	handler.NewServiceMonitorHandler,
 	handler.NewCaddyRouteHandler,

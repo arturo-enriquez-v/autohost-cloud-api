@@ -239,6 +239,11 @@ tags:
     description: |
       Resource usage of the current user and the limits of their plan. Plans exist only when an admin
       creates them (hosted servers); users without a plan, and admins, have no limits.
+  - name: Internal
+    description: |
+      Routes for the billing service that handles subscriptions on a hosted server. They use
+      `BILLING_SERVICE_TOKEN` instead of a user session, answer 404 while it is not set, and are not
+      available over MCP. Too many wrong tokens from one client IP answer 429.
   - name: Plans
     description: |
       Plan management, admin only. A plan caps what its users can create or use; a null limit is
@@ -7564,6 +7569,113 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /v1/internal/plans:
+    get:
+      tags: [Internal]
+      operationId: internalListPlans
+      summary: List plans (billing service)
+      description: Every plan with its limits, to map subscriptions to plans.
+      security:
+        - serviceToken: []
+      responses:
+        "200":
+          description: The plans.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Plan"
+        "401":
+          $ref: "#/components/responses/ServiceUnauthorized"
+        "404":
+          $ref: "#/components/responses/InternalDisabled"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/internal/users/{userId}:
+    get:
+      tags: [Internal]
+      operationId: internalGetUser
+      summary: Get a user (billing service)
+      description: The user's email, role and plan, for example to create their customer at the payment provider.
+      security:
+        - serviceToken: []
+      parameters:
+        - $ref: "#/components/parameters/InternalUserID"
+      responses:
+        "200":
+          description: The user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalUser"
+        "401":
+          $ref: "#/components/responses/ServiceUnauthorized"
+        "404":
+          $ref: "#/components/responses/InternalUserNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/internal/users/{userId}/plan:
+    put:
+      tags: [Internal]
+      operationId: internalSetUserPlan
+      summary: Move a user to a plan (billing service)
+      description: |
+        Sets the user's plan, e.g. when a subscription starts or ends. `plan_id` is required: a user
+        without a plan has no limits, so this route cannot remove a plan (an admin can, with
+        `PUT /v1/admin/users/{userId}/plan`). New limits apply to the next creation; nothing that exists
+        is removed.
+      security:
+        - serviceToken: []
+      parameters:
+        - $ref: "#/components/parameters/InternalUserID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan_id]
+              properties:
+                plan_id:
+                  type: string
+            example:
+              plan_id: pro
+      responses:
+        "200":
+          description: Plan set; the user as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalUser"
+        "400":
+          description: Malformed JSON, no `plan_id`, or an unknown one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                missing:
+                  value:
+                    error: "plan_id required"
+                unknown:
+                  value:
+                    error: "unknown plan_id"
+        "401":
+          $ref: "#/components/responses/ServiceUnauthorized"
+        "404":
+          $ref: "#/components/responses/InternalUserNotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /v1/plans:
     get:
       tags: [Usage]
@@ -9062,6 +9174,12 @@ components:
       in: query
       name: st
       description: Same share token, for URLs that cannot carry headers (media sources, download links).
+    serviceToken:
+      type: http
+      scheme: bearer
+      description: |
+        `BILLING_SERVICE_TOKEN`, shared with the billing service. Only accepted on `/v1/internal` routes,
+        which answer 404 while it is not configured.
     nodeToken:
       type: http
       scheme: bearer
@@ -9080,6 +9198,13 @@ components:
       description: Same ingestion token, for clients that prefer an API key header.
 
   parameters:
+    InternalUserID:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     MonitorStatsRange:
       name: range
       in: query
@@ -9602,6 +9727,35 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: "internal error"
+    ServiceUnauthorized:
+      description: Missing or wrong service token.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "invalid service token"
+    InternalDisabled:
+      description: "`BILLING_SERVICE_TOKEN` is not configured: internal routes do not exist."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "not found"
+    InternalUserNotFound:
+      description: No user with this ID, or internal routes are off (`BILLING_SERVICE_TOKEN` not set).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            userNotFound:
+              value:
+                error: "user not found"
+            disabled:
+              value:
+                error: "not found"
     AdminOnly:
       description: The caller is not an admin.
       content:
@@ -12378,6 +12532,26 @@ components:
               $ref: "#/components/schemas/ResourceUsage"
             assistant_messages:
               $ref: "#/components/schemas/ResourceUsage"
+
+    InternalUser:
+      type: object
+      required: [id, email, name, role, is_active, plan_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: [string, "null"]
+        role:
+          type: string
+          description: "`admin` users have no limits, whatever their plan."
+        is_active:
+          type: boolean
+        plan_id:
+          type: [string, "null"]
 
     ResourceUsage:
       type: object

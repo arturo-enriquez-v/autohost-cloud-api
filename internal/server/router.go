@@ -46,6 +46,7 @@ type RouterParams struct {
 	AlertEventHandler       *handler.AlertEventHandler
 	ProjectHandler          *handler.ProjectHandler
 	PlanHandler             *handler.PlanHandler
+	InternalBillingHandler  *handler.InternalBillingHandler
 	ServiceMonitorHandler   *handler.ServiceMonitorHandler
 	CaddyRouteHandler       *handler.CaddyRouteHandler
 	CloudflareTunnelHandler *handler.CloudflareTunnelHandler
@@ -266,6 +267,8 @@ func NewRouter(p RouterParams) *chi.Mux {
 		}
 		r.Mount("/plans", p.PlanHandler.Routes())
 		r.Mount("/admin", p.PlanHandler.AdminRoutes())
+		// Billing service only (BILLING_SERVICE_TOKEN); 404 while the token is not configured.
+		r.Mount("/internal", p.InternalBillingHandler.Routes())
 		r.Mount("/service-monitors", p.ServiceMonitorHandler.Routes())
 		r.Mount("/caddy-routes", p.CaddyRouteHandler.Routes())
 		r.Mount("/cloudflare-tunnel", p.CloudflareTunnelHandler.Routes())

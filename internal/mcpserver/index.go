@@ -169,6 +169,7 @@ var blockedPrefixes = []struct{ prefix, reason string }{
 	{"/v1/auth/oauth/", "session endpoints (login, refresh, logout, OAuth) are not available over MCP"},
 	{"/v1/api-tokens", "API tokens can only be managed from a browser session"},
 	{"/v1/oauth/", "OAuth consent is only given from a browser session"},
+	{"/v1/internal/", "internal routes are for the billing service, with its own token"},
 }
 
 // blockedReason says why an operation cannot run over MCP: it does not accept user bearer tokens
