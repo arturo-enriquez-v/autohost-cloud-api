@@ -14,9 +14,12 @@ import (
 
 // WirePlanLimits makes the handlers enforce plan limits and counts the backup copies on this server's disk
 // for the backup storage limit. It is invoked in every SERVICE_MODE, and refuses to start with a
-// BILLING_SERVICE_TOKEN too short to be safe.
+// BILLING_SERVICE_TOKEN too short to be safe or a BILLING_URL it cannot use.
 func WirePlanLimits(plans *identity.PlanService, nodes *node.NodeService) error {
 	if err := middleware.CheckServiceTokenConfig(); err != nil {
+		return err
+	}
+	if err := handler.CheckBillingLinkConfig(); err != nil {
 		return err
 	}
 	plans.RegisterCounter(identity.ResourceBackupStorage, func(userID string) (int64, error) {

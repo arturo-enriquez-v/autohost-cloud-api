@@ -243,6 +243,10 @@ tags:
     description: |
       Resource usage of the current user and the limits of their plan. Plans exist only when an admin
       creates them (hosted servers); users without a plan, and admins, have no limits.
+  - name: Billing
+    description: |
+      Links to the billing service of a hosted server, where users buy a plan or manage their
+      subscription. They need `BILLING_URL` and `BILLING_SERVICE_TOKEN`; without them the routes answer 404.
   - name: Internal
     description: |
       Routes for the billing service that handles subscriptions on a hosted server. They use
@@ -7592,6 +7596,80 @@ paths:
                 $ref: "#/components/schemas/Error"
               example:
                 error: "user not found"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/billing/link:
+    post:
+      tags: [Billing]
+      operationId: createBillingLink
+      summary: Get a link to buy a plan or manage the subscription
+      description: |
+        Any signed-in user, with a browser session (not an API token, and not over MCP): the link works for
+        whoever opens it. It points to `BILLING_URL/start` with a ticket signed with `BILLING_SERVICE_TOKEN`
+        that names the user, their current plan and the action. The ticket is valid for 5 minutes and once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [checkout, portal]
+                  description: "`checkout` buys `plan_id`; `portal` manages the subscription (card, invoices, cancel)."
+                plan_id:
+                  type: string
+                  description: Plan to buy; required for `checkout`.
+            example:
+              action: checkout
+              plan_id: pro
+      responses:
+        "200":
+          description: The link; open it in the browser.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expires_at]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                  expires_at:
+                    type: string
+                    format: date-time
+              example:
+                url: "https://billing.example.com/start?ticket=eyJ2IjoxLCJqdGkiOiI0Zj..."
+                expires_at: "2026-12-20T18:05:00Z"
+        "400":
+          description: Unknown action, or a missing or unknown `plan_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "unknown plan_id"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Called with an API token, or the account is disabled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "this action requires a session login, not an api token"
+        "404":
+          description: Billing is not configured on this server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "not found"
         "500":
           $ref: "#/components/responses/InternalError"
 

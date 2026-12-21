@@ -269,6 +269,8 @@ func NewRouter(p RouterParams) *chi.Mux {
 		r.Mount("/admin", p.PlanHandler.AdminRoutes())
 		// Billing service only (BILLING_SERVICE_TOKEN); 404 while the token is not configured.
 		r.Mount("/internal", p.InternalBillingHandler.Routes())
+		// Links to the billing service (BILLING_URL); 404 while it is not configured.
+		r.Mount("/billing", p.InternalBillingHandler.LinkRoutes())
 		r.Mount("/service-monitors", p.ServiceMonitorHandler.Routes())
 		r.Mount("/caddy-routes", p.CaddyRouteHandler.Routes())
 		r.Mount("/cloudflare-tunnel", p.CloudflareTunnelHandler.Routes())
