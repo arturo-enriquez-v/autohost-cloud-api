@@ -53,6 +53,7 @@ func (h *DBReplicationHandler) SetRBACService(rbac *identity.RBACService) {
 func (h *DBReplicationHandler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Auth)
+	r.Use(requirePlanFeature(identity.FeatureClusters))
 	r.Post("/", h.create)
 	r.Get("/", h.list)
 	r.Get("/{groupId}", h.get)

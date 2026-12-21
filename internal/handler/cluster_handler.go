@@ -92,6 +92,7 @@ func writeClusterError(w http.ResponseWriter, err error) {
 func (h *ClusterHandler) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.Auth)
+	r.Use(requirePlanFeature(identity.FeatureClusters))
 
 	r.Get("/", h.List)
 	r.Post("/", h.Create)

@@ -159,6 +159,8 @@ tags:
 
       **Experimental**: only offered when the server's `EXPERIMENTAL_FEATURES` includes `clusters` (see
       `GET /v1/features`); otherwise every route answers 404.
+      When plans are in use, the caller's plan must also include `clusters`; otherwise every route answers
+      403 `your plan does not include clusters`.
   - name: Folder shares
     description: |
       Password-protected links to a folder in a node's shared folder, Google Drive style. Owners manage
@@ -235,6 +237,8 @@ tags:
 
       **Experimental**: only offered when the server's `EXPERIMENTAL_FEATURES` includes `clusters` (see
       `GET /v1/features`); otherwise every route answers 404.
+      When plans are in use, the caller's plan must also include `clusters`; otherwise every route answers
+      403 `your plan does not include clusters`.
   - name: Usage
     description: |
       Resource usage of the current user and the limits of their plan. Plans exist only when an admin
@@ -799,10 +803,11 @@ paths:
       description: |
         Any signed-in user. Experimental features are off unless the operator enables them with
         `EXPERIMENTAL_FEATURES` (a comma-separated list of keys, or `all`); while off, their routes answer
-        404 and they are not offered over MCP.
+        404 and they are not offered over MCP. A feature the server enables but the caller's plan does not
+        include is reported as off and listed in `upgrade_required`.
       responses:
         "200":
-          description: Every experimental feature and whether it is enabled.
+          description: Every experimental feature and whether the caller can use it.
           content:
             application/json:
               schema:
@@ -810,6 +815,7 @@ paths:
               example:
                 experimental:
                   clusters: false
+                upgrade_required: [clusters]
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -4375,6 +4381,8 @@ paths:
                   $ref: "#/components/schemas/DBReplicationGroup"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "500":
           $ref: "#/components/responses/InternalError"
     post:
@@ -4888,6 +4896,8 @@ paths:
                   $ref: "#/components/schemas/ClusterDetails"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "500":
           $ref: "#/components/responses/InternalError"
     post:
@@ -4960,6 +4970,8 @@ paths:
                 $ref: "#/components/schemas/ClusterDetails"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "404":
           $ref: "#/components/responses/ClusterNotFound"
     delete:
@@ -4972,6 +4984,8 @@ paths:
           description: Deleted.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "404":
           $ref: "#/components/responses/ClusterNotFound"
         "500":
@@ -5034,6 +5048,8 @@ paths:
           description: Removed.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "404":
           description: Unknown cluster, or the node is not a member.
           content:
@@ -5088,6 +5104,8 @@ paths:
           $ref: "#/components/responses/ClusterBadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "404":
           $ref: "#/components/responses/ClusterNotFound"
         "500":
@@ -5106,6 +5124,8 @@ paths:
           description: Removed.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "404":
           $ref: "#/components/responses/ClusterNotFound"
         "500":
@@ -5154,6 +5174,8 @@ paths:
                 error: "replicas must be >= 1"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "404":
           $ref: "#/components/responses/ClusterNotFound"
         "500":
@@ -5176,6 +5198,8 @@ paths:
                 $ref: "#/components/schemas/AutoscalePolicy"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "404":
           description: Unknown cluster or service, or the service has no policy.
           content:
@@ -5216,6 +5240,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/FeatureNotInPlan"
         "404":
           $ref: "#/components/responses/ClusterNotFound"
         "500":
@@ -9655,6 +9681,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/StatusOK"
+    FeatureNotInPlan:
+      description: The caller's plan does not include the feature.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "your plan does not include clusters"
     Forbidden:
       description: The caller lacks the permission this operation needs on the node, or the node does not exist.
       content:
@@ -11245,14 +11279,20 @@ components:
           format: date-time
     ServerFeatures:
       type: object
-      required: [experimental]
+      required: [experimental, upgrade_required]
       properties:
         experimental:
           type: object
-          description: "Experimental feature keys and whether each is enabled. `clusters`: Docker Swarm and
-            database clusters."
+          description: "Experimental feature keys and whether each is enabled for the caller: on in the
+            server's `EXPERIMENTAL_FEATURES` and included in their plan. `clusters`: Docker Swarm and database
+            clusters."
           additionalProperties:
             type: boolean
+        upgrade_required:
+          type: array
+          items:
+            type: string
+          description: Features the server offers but the caller's plan does not include.
     CreateDBReplicationEndpointRequest:
       type: object
       required: [node_id]
@@ -12629,10 +12669,20 @@ components:
           description: Make it the plan new accounts get (the previous default stops being one).
         limits:
           $ref: "#/components/schemas/PlanLimits"
+        features:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanFeature"
+          description: Features the plan unlocks. Missing or empty unlocks none.
+
+    PlanFeature:
+      type: string
+      enum: [clusters]
+      description: "`clusters`: Docker Swarm clusters and database replicas."
 
     Plan:
       type: object
-      required: [id, name, description, is_default, limits, users_count, created_at, updated_at]
+      required: [id, name, description, is_default, limits, features, users_count, created_at, updated_at]
       properties:
         id:
           type: string
@@ -12644,6 +12694,10 @@ components:
           type: boolean
         limits:
           $ref: "#/components/schemas/PlanLimits"
+        features:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanFeature"
         users_count:
           type: integer
           description: Users with this plan.

@@ -12,10 +12,11 @@ import (
 )
 
 type fakePlanRepo struct {
-	mu     sync.Mutex
-	users  map[string]*UserPlan
-	counts map[Resource]int64
-	used   []Resource
+	mu      sync.Mutex
+	users   map[string]*UserPlan
+	counts  map[Resource]int64
+	used    []Resource
+	created PlanInput
 }
 
 func (f *fakePlanRepo) GetUserUsageCounts(string) (int, int, int, int64, int, error) {
@@ -34,9 +35,12 @@ func (f *fakePlanRepo) RecordUsage(_ string, r Resource) error {
 	f.used = append(f.used, r)
 	return nil
 }
-func (f *fakePlanRepo) ListPlans() ([]*Plan, error)                 { return nil, nil }
-func (f *fakePlanRepo) GetPlan(string) (*Plan, error)               { return nil, ErrPlanNotFound }
-func (f *fakePlanRepo) CreatePlan(in PlanInput) (*Plan, error)      { return &Plan{ID: in.ID}, nil }
+func (f *fakePlanRepo) ListPlans() ([]*Plan, error)   { return nil, nil }
+func (f *fakePlanRepo) GetPlan(string) (*Plan, error) { return nil, ErrPlanNotFound }
+func (f *fakePlanRepo) CreatePlan(in PlanInput) (*Plan, error) {
+	f.created = in
+	return &Plan{ID: in.ID, Features: in.Features}, nil
+}
 func (f *fakePlanRepo) UpdatePlan(string, PlanInput) (*Plan, error) { return nil, nil }
 func (f *fakePlanRepo) DeletePlan(string) error                     { return nil }
 func (f *fakePlanRepo) SetUserPlan(string, *string) error           { return nil }
@@ -197,5 +201,32 @@ func TestPlanValidation(t *testing.T) {
 	}
 	if p, err := svc.CreatePlan(PlanInput{ID: " Free ", Name: "Free"}); err != nil || p.ID != "free" {
 		t.Fatalf("valid plan: %v, %v", p, err)
+	}
+}
+
+func TestPlanFeatures(t *testing.T) {
+	svc, repo := newPlanHarness()
+	repo.users["ana"].Plan.Features = nil
+	repo.users["admin"].Plan.Features = nil
+
+	for user, want := range map[string]bool{"ana": false, "admin": true, "bob": true} {
+		if has, err := svc.HasFeature(user, FeatureClusters); err != nil || has != want {
+			t.Errorf("%s has clusters = %v, %v; want %v", user, has, err, want)
+		}
+	}
+	repo.users["ana"].Plan.Features = []string{FeatureClusters}
+	if has, _ := svc.HasFeature("ana", FeatureClusters); !has {
+		t.Error("plan with clusters does not unlock them")
+	}
+
+	if _, err := svc.CreatePlan(PlanInput{ID: "x", Name: "X", Features: []string{"teleport"}}); !errors.Is(err, ErrInvalidPlan) {
+		t.Fatalf("unknown feature: %v", err)
+	}
+	p, err := svc.CreatePlan(PlanInput{ID: "pro", Name: "Pro", Features: []string{" Clusters ", "clusters"}})
+	if err != nil || p == nil {
+		t.Fatalf("pro plan: %v", err)
+	}
+	if got := repo.created.Features; len(got) != 1 || got[0] != FeatureClusters {
+		t.Fatalf("features not normalized: %q", got)
 	}
 }

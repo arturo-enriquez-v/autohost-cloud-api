@@ -46,7 +46,22 @@ func (r *PlanRepository) GetUserUsageCounts(userID string) (nodesCount, projects
 
 const planColumns = `p.id, p.name, p.description, p.is_default, p.max_nodes, p.max_scheduled_tasks,
 	p.max_service_monitors, p.max_file_shares, p.max_backup_storage_bytes, p.max_ai_diagnostics_month,
-	p.max_assistant_messages_day, p.created_at, p.updated_at`
+	p.max_assistant_messages_day, p.features, p.created_at, p.updated_at`
+
+// planRow scans a plan with its features array.
+type planRow struct {
+	identity.Plan
+	FeatureList pq.StringArray `db:"features"`
+}
+
+func (r planRow) toPlan() *identity.Plan {
+	p := r.Plan
+	p.Features = []string(r.FeatureList)
+	if p.Features == nil {
+		p.Features = []string{}
+	}
+	return &p
+}
 
 func (r *PlanRepository) GetUserPlan(userID string) (*identity.UserPlan, error) {
 	var row struct {
@@ -105,21 +120,22 @@ func (r *PlanRepository) RecordUsage(userID string, res identity.Resource) error
 }
 
 func (r *PlanRepository) ListPlans() ([]*identity.Plan, error) {
-	var plans []*identity.Plan
-	err := r.db.Select(&plans, `SELECT `+planColumns+`,
+	var rows []planRow
+	err := r.db.Select(&rows, `SELECT `+planColumns+`,
 		(SELECT COUNT(*) FROM users u WHERE u.plan_id = p.id) AS users_count
 		FROM plans p ORDER BY p.created_at, p.id`)
 	if err != nil {
 		return nil, fmt.Errorf("plan.ListPlans: %w", err)
 	}
-	if plans == nil {
-		plans = []*identity.Plan{}
+	plans := make([]*identity.Plan, 0, len(rows))
+	for _, row := range rows {
+		plans = append(plans, row.toPlan())
 	}
 	return plans, nil
 }
 
 func (r *PlanRepository) GetPlan(id string) (*identity.Plan, error) {
-	var p identity.Plan
+	var p planRow
 	err := r.db.Get(&p, `SELECT `+planColumns+`,
 		(SELECT COUNT(*) FROM users u WHERE u.plan_id = p.id) AS users_count
 		FROM plans p WHERE p.id = $1`, id)
@@ -129,7 +145,7 @@ func (r *PlanRepository) GetPlan(id string) (*identity.Plan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("plan.GetPlan: %w", err)
 	}
-	return &p, nil
+	return p.toPlan(), nil
 }
 
 func (r *PlanRepository) CreatePlan(in identity.PlanInput) (*identity.Plan, error) {
@@ -142,9 +158,10 @@ func (r *PlanRepository) CreatePlan(in identity.PlanInput) (*identity.Plan, erro
 		l := in.Limits
 		_, err := tx.Exec(`INSERT INTO plans (id, name, description, is_default, max_nodes, max_scheduled_tasks,
 			max_service_monitors, max_file_shares, max_backup_storage_bytes, max_ai_diagnostics_month,
-			max_assistant_messages_day) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			max_assistant_messages_day, features) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
 			in.ID, in.Name, in.Description, in.IsDefault, l.MaxNodes, l.MaxScheduledTasks, l.MaxServiceMonitors,
-			l.MaxFileShares, l.MaxBackupStorageBytes, l.MaxAIDiagnosticsMonth, l.MaxAssistantMessagesDay)
+			l.MaxFileShares, l.MaxBackupStorageBytes, l.MaxAIDiagnosticsMonth, l.MaxAssistantMessagesDay,
+			pq.StringArray(nonNilStrings(in.Features)))
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23505" {
 			return identity.ErrPlanExists
@@ -170,9 +187,11 @@ func (r *PlanRepository) UpdatePlan(id string, in identity.PlanInput) (*identity
 		l := in.Limits
 		res, err := tx.Exec(`UPDATE plans SET name = $2, description = $3, is_default = $4, max_nodes = $5,
 			max_scheduled_tasks = $6, max_service_monitors = $7, max_file_shares = $8, max_backup_storage_bytes = $9,
-			max_ai_diagnostics_month = $10, max_assistant_messages_day = $11, updated_at = now() WHERE id = $1`,
+			max_ai_diagnostics_month = $10, max_assistant_messages_day = $11, features = $12, updated_at = now()
+			WHERE id = $1`,
 			id, in.Name, in.Description, in.IsDefault, l.MaxNodes, l.MaxScheduledTasks, l.MaxServiceMonitors,
-			l.MaxFileShares, l.MaxBackupStorageBytes, l.MaxAIDiagnosticsMonth, l.MaxAssistantMessagesDay)
+			l.MaxFileShares, l.MaxBackupStorageBytes, l.MaxAIDiagnosticsMonth, l.MaxAssistantMessagesDay,
+			pq.StringArray(nonNilStrings(in.Features)))
 		if err != nil {
 			return err
 		}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/arturo/autohost-cloud-api/internal/core/identity"
+	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 )
 
@@ -48,4 +49,28 @@ func writeLimitError(w http.ResponseWriter, err error, res identity.Resource) {
 	}
 	log.Printf("[ERROR] plan limit check (%s): %v", res, err)
 	response.RespondError(w, http.StatusInternalServerError, "internal error")
+}
+
+// requirePlanFeature lets a request through only if the caller's plan includes the feature. It goes after
+// middleware.Auth.
+func requirePlanFeature(feature string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			userID, ok := middleware.RequireUserID(w, r)
+			if !ok {
+				return
+			}
+			has, err := planLimits.HasFeature(userID, feature)
+			if err != nil {
+				log.Printf("[ERROR] plan feature check (%s) for user %s: %v", feature, userID, err)
+				response.RespondError(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			if !has {
+				response.RespondError(w, http.StatusForbidden, (&identity.FeatureError{Feature: feature}).Error())
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

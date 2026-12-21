@@ -59,9 +59,13 @@ func TestPlanRepository(t *testing.T) {
 	}
 
 	// A new default replaces the old one.
-	b, err := repo.CreatePlan(identity.PlanInput{ID: "test-plan-b", Name: "B", IsDefault: true})
-	if err != nil || !b.IsDefault {
+	b, err := repo.CreatePlan(identity.PlanInput{ID: "test-plan-b", Name: "B", IsDefault: true,
+		Features: []string{identity.FeatureClusters}})
+	if err != nil || !b.IsDefault || !b.Has(identity.FeatureClusters) {
 		t.Fatalf("second default: %+v, %v", b, err)
+	}
+	if b, err = repo.UpdatePlan("test-plan-b", identity.PlanInput{Name: "B", IsDefault: true}); err != nil || len(b.Features) != 0 {
+		t.Fatalf("update dropping features: %+v, %v", b, err)
 	}
 	if a, _ := repo.GetPlan("test-plan-a"); a.IsDefault || a.UsersCount != 1 {
 		t.Fatalf("old default: %+v", a)

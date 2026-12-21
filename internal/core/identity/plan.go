@@ -35,6 +35,13 @@ var Resources = []Resource{
 	ResourceBackupStorage, ResourceAIDiagnostics, ResourceAssistantMessages,
 }
 
+// Plan features: functions a plan unlocks. The keys match the server's experimental features
+// (EXPERIMENTAL_FEATURES), which must also be on.
+const FeatureClusters = "clusters"
+
+// PlanFeatures lists every feature a plan can include.
+var PlanFeatures = []string{FeatureClusters}
+
 // metered resources are counted from usage events (each use adds one) instead of what exists now.
 func (r Resource) metered() bool {
 	return r == ResourceAIDiagnostics || r == ResourceAssistantMessages
@@ -46,7 +53,16 @@ var (
 	ErrPlanExists   = errors.New("a plan with this id already exists")
 	ErrPlanInUse    = errors.New("plan is assigned to users")
 	ErrInvalidPlan  = errors.New("invalid plan")
+	// ErrFeatureNotInPlan is matched by *FeatureError.
+	ErrFeatureNotInPlan = errors.New("feature not included in plan")
 )
+
+// FeatureError says which feature the user's plan does not include.
+type FeatureError struct{ Feature string }
+
+func (e *FeatureError) Error() string { return "your plan does not include " + e.Feature }
+
+func (e *FeatureError) Is(target error) bool { return target == ErrFeatureNotInPlan }
 
 // LimitError says which limit a request hit. It matches ErrLimitReached with errors.Is.
 type LimitError struct {
@@ -121,6 +137,8 @@ type Plan struct {
 	// IsDefault marks the plan new accounts get.
 	IsDefault  bool `json:"is_default" db:"is_default"`
 	PlanLimits `json:"limits"`
+	// Features are the functions the plan unlocks (PlanFeatures).
+	Features []string `json:"features" db:"-"`
 	// UsersCount is how many users have the plan (listings only).
 	UsersCount int       `json:"users_count" db:"users_count"`
 	CreatedAt  time.Time `json:"created_at" db:"created_at"`
@@ -134,6 +152,17 @@ type PlanInput struct {
 	Description string     `json:"description"`
 	IsDefault   bool       `json:"is_default"`
 	Limits      PlanLimits `json:"limits"`
+	Features    []string   `json:"features"`
+}
+
+// Has reports whether the plan includes a feature.
+func (p *Plan) Has(feature string) bool {
+	for _, f := range p.Features {
+		if f == feature {
+			return true
+		}
+	}
+	return false
 }
 
 // Usage captures current resource utilization for a user.
@@ -336,6 +365,19 @@ func (s *PlanService) Remaining(userID string, r Resource) (*int64, error) {
 	return &left, nil
 }
 
+// HasFeature reports whether the user's plan includes a feature. Users without a plan, and admins, have
+// every feature (the server's own switch still applies).
+func (s *PlanService) HasFeature(userID, feature string) (bool, error) {
+	if s == nil || userID == "" {
+		return true, nil
+	}
+	plan, err := s.limitsFor(userID)
+	if err != nil {
+		return false, err
+	}
+	return plan == nil || plan.Has(feature), nil
+}
+
 // Use records one use of a metered resource (an AI diagnostic, an assistant message) if the plan allows it.
 func (s *PlanService) Use(userID string, r Resource) error {
 	if s == nil || userID == "" {
@@ -419,6 +461,25 @@ func validatePlan(in *PlanInput, creating bool) error {
 			return fmt.Errorf("%w: limits must be 0 or more (null for unlimited)", ErrInvalidPlan)
 		}
 	}
+	features := []string{}
+	for _, f := range in.Features {
+		f = strings.ToLower(strings.TrimSpace(f))
+		known := false
+		for _, k := range PlanFeatures {
+			known = known || k == f
+		}
+		if !known {
+			return fmt.Errorf("%w: unknown feature %q (known: %s)", ErrInvalidPlan, f, strings.Join(PlanFeatures, ", "))
+		}
+		dup := false
+		for _, g := range features {
+			dup = dup || g == f
+		}
+		if !dup {
+			features = append(features, f)
+		}
+	}
+	in.Features = features
 	return nil
 }
 
