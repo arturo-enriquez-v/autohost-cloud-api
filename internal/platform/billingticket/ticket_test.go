@@ -55,3 +55,17 @@ func TestTicketRejects(t *testing.T) {
 		}
 	}
 }
+
+// fixedTicket follows the format in the package comment, computed with openssl. The billing service's
+// tests check the same ticket, so the two sides cannot drift apart.
+const fixedTicket = "eyJ2IjoxLCJqdGkiOiJ0LTEiLCJzdWIiOiJ1MSIsImVtYWlsIjoiYUBiLmMiLCJhY3QiOiJjaGVja291dCIsInRhcmdldCI6InBybyIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwMzAwfQ.zX7Nifi6qno7tGyyFCRY5WqB7txWQJhcNM0gdVXAeUQ"
+
+func TestTicketMatchesTheFormat(t *testing.T) {
+	c, err := Verify(secret, fixedTicket, time.Unix(1_800_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID != "t-1" || c.UserID != "u1" || c.Action != ActionCheckout || c.Target != "pro" {
+		t.Fatalf("claims = %+v", c)
+	}
+}
