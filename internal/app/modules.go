@@ -63,6 +63,7 @@ var RepositoryModule = fx.Provide(
 	fx.Annotate(postgres.NewAppMigrationRepository, fx.As(new(apps.AppMigrationRepository))),
 	fx.Annotate(postgres.NewDBReplicationRepository, fx.As(new(dbreplication.Repository))),
 	fx.Annotate(postgres.NewGatewayStateRepository, fx.As(new(network.GatewayStateStore))),
+	fx.Annotate(postgres.NewNodeTunnelRepository, fx.As(new(network.NodeTunnelRepository))),
 	fx.Annotate(postgres.NewLogDiagnosticRepository, fx.As(new(node.LogDiagnosticRepository))),
 	fx.Annotate(postgres.NewClusterRepository, fx.As(new(infra.ClusterRepository))),
 	fx.Annotate(postgres.NewContainerSettingRepository, fx.As(new(node.ContainerSettingRepository))),
@@ -158,6 +159,14 @@ var ServiceModule = fx.Provide(
 		})
 		return runner
 	},
+	// Cloudflare Tunnels run by the nodes; every reported status is announced for the node.
+	func(repo network.NodeTunnelRepository, jobService *jobs.JobService, grpc *grpcserver.NodeAgentServer, bus *events.Bus) *network.NodeTunnelService {
+		svc := network.NewNodeTunnelService(repo, jobService, grpc)
+		svc.SetPublisher(func(nodeID string) {
+			bus.Publish(events.Event{Type: events.TypeNodeTunnelUpdated, NodeID: nodeID})
+		})
+		return svc
+	},
 	// Database replication seals the replicator's password with SECRETS_ENCRYPTION_KEY; without it, groups
 	// cannot be created. Changes are announced for the primary's and the replica's node.
 	func(repo dbreplication.Repository, jobService *jobs.JobService, grpc *grpcserver.NodeAgentServer, nodes *node.NodeService, bus *events.Bus) *dbreplication.Service {
@@ -201,6 +210,7 @@ var HandlerModule = fx.Provide(
 	handler.NewCloudflareTunnelHandler,
 	handler.NewMarketplaceHandler,
 	handler.NewAppMigrationHandler,
+	handler.NewNodeTunnelHandler,
 	handler.NewDBReplicationHandler,
 	handler.NewWebhookHandler,
 	handler.NewNodeReportHandler,

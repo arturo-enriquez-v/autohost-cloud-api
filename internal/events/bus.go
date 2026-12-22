@@ -35,6 +35,9 @@ const (
 	// the node changed
 	// (data: group_id, status, step). Sent to users with containers:read.
 	TypeDBReplicationUpdated = "db_replication.updated"
+	// TypeNodeTunnelUpdated: the node reported the status of its Cloudflare Tunnel (no data: reload
+	// GET /v1/nodes/{nodeId}/cloudflare-tunnel). Sent to users with network:read.
+	TypeNodeTunnelUpdated = "node_tunnel.updated"
 )
 
 // Event is a change on a node.

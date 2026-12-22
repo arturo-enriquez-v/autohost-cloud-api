@@ -186,6 +186,16 @@ tags:
       `POST /v1/cloudflare-tunnel/login`, with DNS records under a base domain) or `quick` mode (a random
       `*.trycloudflare.com` URL with no account). Tunnel settings are admin only; routes need
       `network:manage` on their target node.
+  - name: Node Cloudflare Tunnel
+    description: |
+      A Cloudflare Tunnel run by a node's agent with the user's own Cloudflare account. The user starts a
+      login on the node and opens the link it returns to authorize one zone; the login (`cert.pem`) stays on
+      the node. The agent then creates a tunnel for the node and publishes each route's hostname on
+      `127.0.0.1:<port>` of the node: traffic goes from Cloudflare to the node, not through the API server
+      or the VPN. The API stores the routes and the last status the node reported, and talks to the node
+      with `cloudflare.*` jobs: changes answer `202`/`200` at once and the node's status arrives later (the
+      `node_tunnel.updated` event, or the next `getNodeCloudflareTunnel`). Every change needs the node
+      connected.
   - name: VPN
     description: |
       Headscale (Tailscale) VPN that connects nodes: agents report the VPN IP they obtain.
@@ -6246,6 +6256,172 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /v1/nodes/{nodeId}/cloudflare-tunnel:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+    get:
+      tags: [Node Cloudflare Tunnel]
+      operationId: getNodeCloudflareTunnel
+      summary: Get a node's Cloudflare Tunnel and routes
+      description: |
+        Requires `network:read` on the node. Returns the last status the node reported (`reported_at`) and
+        the stored routes with what the node says of each. When that status is older than 10 seconds and
+        the node is connected, the node is also asked for a new one, which arrives with the
+        `node_tunnel.updated` event.
+      responses:
+        "200":
+          description: The node's tunnel.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeCloudflareTunnel"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/nodes/{nodeId}/cloudflare-tunnel/login:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+    post:
+      tags: [Node Cloudflare Tunnel]
+      operationId: startNodeCloudflareLogin
+      summary: Start a Cloudflare login on a node
+      description: |
+        Requires `network:manage` on the node. The node downloads `cloudflared` if needed and runs
+        `cloudflared tunnel login`; its status then carries `login_in_progress` and `login_url`, the link the
+        user opens to authorize a zone. Once authorized, the node creates its tunnel and publishes the stored
+        routes. A previous login on the node stays until the new one succeeds.
+      responses:
+        "202":
+          description: Login requested. The returned tunnel is the state before the node answers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeCloudflareTunnel"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/NodeTunnelNodeOffline"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/nodes/{nodeId}/cloudflare-tunnel/disconnect:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+    post:
+      tags: [Node Cloudflare Tunnel]
+      operationId: disconnectNodeCloudflareTunnel
+      summary: Disconnect a node from Cloudflare
+      description: |
+        Requires `network:manage` on the node. Deletes the node's routes; the node stops its tunnel, removes
+        the DNS records that still point at it and the tunnel from the Cloudflare account, and forgets the
+        login.
+      responses:
+        "202":
+          description: Disconnect requested.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeCloudflareTunnel"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/NodeTunnelNodeOffline"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/nodes/{nodeId}/cloudflare-tunnel/routes:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+    put:
+      tags: [Node Cloudflare Tunnel]
+      operationId: upsertNodeCloudflareRoute
+      summary: Publish a hostname on a node's port
+      description: |
+        Requires `network:manage` on the node. Adds the route, or changes the port of an existing hostname,
+        and sends the node its whole route list. Once the node is logged in, it points the hostname's DNS
+        record at its tunnel, replacing a record with the same name. When the node already reported a zone,
+        the hostname must be the zone or one of its subdomains. Ports of administrative services and
+        databases (22, 2019, 2375, 2376, 2379, 2380, 3306, 5432, 6379, 8500, 9090, 10250, 27017) are refused.
+        A node publishes at most 100 hostnames.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertNodeCloudflareRouteRequest"
+      responses:
+        "200":
+          description: Route saved and sent to the node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeCloudflareTunnel"
+        "400":
+          description: Malformed body, invalid hostname, port or container name, a reserved port, a hostname
+            outside the node's zone, or too many routes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "hostname is not in the zone authorized on the node (example.com)"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/NodeTunnelNodeOffline"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/nodes/{nodeId}/cloudflare-tunnel/routes/{hostname}:
+    parameters:
+      - $ref: "#/components/parameters/NodeIDPathNodeId"
+      - name: hostname
+        in: path
+        required: true
+        description: Hostname of the route.
+        schema:
+          type: string
+    delete:
+      tags: [Node Cloudflare Tunnel]
+      operationId: deleteNodeCloudflareRoute
+      summary: Stop publishing a hostname
+      description: |
+        Requires `network:manage` on the node. Deletes the route and sends the node the remaining ones; the
+        node removes the hostname's DNS record if it still points at its tunnel.
+      responses:
+        "200":
+          description: Route deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeCloudflareTunnel"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: The node has no route with this hostname.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "route not found"
+        "409":
+          $ref: "#/components/responses/NodeTunnelNodeOffline"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /v1/vpn/status:
     post:
       tags: [VPN, Agent]
@@ -9767,6 +9943,14 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: "your plan does not include clusters"
+    NodeTunnelNodeOffline:
+      description: The node's agent is not connected.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "the node is not connected"
     Forbidden:
       description: The caller lacks the permission this operation needs on the node, or the node does not exist.
       content:
@@ -12013,6 +12197,102 @@ components:
           type: string
           format: date-time
 
+    NodeCloudflareTunnel:
+      type: object
+      description: A node's Cloudflare Tunnel as the node last reported it, with the stored routes.
+      required: [node_id, node_connected, reported_at, installed, authenticated, zone, tunnel_id, tunnel_name,
+        running, connections, login_in_progress, login_url, error, routes, logs]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+        node_connected:
+          type: boolean
+          description: Whether the node's agent is connected; changes need it.
+        reported_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the node last reported its tunnel; null if it never did.
+        installed:
+          type: boolean
+          description: Whether `cloudflared` is on the node.
+        authenticated:
+          type: boolean
+          description: Whether a Cloudflare login (`cert.pem`) is on the node.
+        zone:
+          type: string
+          description: Zone authorized in the login, e.g. `example.com`.
+        tunnel_id:
+          type: string
+        tunnel_name:
+          type: string
+        running:
+          type: boolean
+          description: Whether `cloudflared tunnel run` is up on the node.
+        connections:
+          type: integer
+          description: Connections from the node to Cloudflare; 0 means visitors cannot reach it.
+        login_in_progress:
+          type: boolean
+        login_url:
+          type: string
+          description: Link to authorize a zone while a login is in progress.
+        error:
+          type: string
+          description: Error of the node's last tunnel command or of `cloudflared`, if any.
+        routes:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeCloudflareRoute"
+        logs:
+          type: array
+          description: Last lines of `cloudflared` on the node.
+          items:
+            type: string
+    NodeCloudflareRoute:
+      type: object
+      required: [hostname, port, container_name, created_at, updated_at, applied, dns_configured, dns_message]
+      properties:
+        hostname:
+          type: string
+          example: app.example.com
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: Port on the node (127.0.0.1) the hostname goes to.
+        container_name:
+          type: string
+          description: Container the port belongs to, as the user picked it (informational).
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        applied:
+          type: boolean
+          description: Whether the node serves the hostname on this port.
+        dns_configured:
+          type: boolean
+          description: Whether the hostname's DNS record points at the node's tunnel.
+        dns_message:
+          type: string
+          description: The node's answer to the last DNS change, or why it was not made.
+    UpsertNodeCloudflareRouteRequest:
+      type: object
+      required: [hostname, port]
+      properties:
+        hostname:
+          type: string
+          example: app.example.com
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        container_name:
+          type: string
+          description: Container the port belongs to, shown in the panel.
     CloudflareTunnelStatus:
       type: object
       required: [installed, authenticated, running, login_in_process, mode, tunnel_id, tunnel_name, base_domain, routes]

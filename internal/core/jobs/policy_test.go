@@ -51,6 +51,10 @@ func TestResolveUserJobPermission_Rejected(t *testing.T) {
 		{"docker.volume.backup", ""},
 		{"docker.pg.backup", `{"pg_user":"x; id"}`},
 		{"caddy.upsert-route", `{"domain":"x"}`},
+		// The node's Cloudflare Tunnel only changes through /v1/nodes/{nodeId}/cloudflare-tunnel.
+		{"cloudflare.apply", `{"routes":[]}`},
+		{"cloudflare.disconnect", ""},
+		{"cloudflare.login", ""},
 		{"script.exec", `{"script_path":"/tmp/x.sh"}`},
 		{"marketplace.install", `{"params":"x"}`},
 		{"vm.create", `{"name":"x"}`},

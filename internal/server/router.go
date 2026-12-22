@@ -65,6 +65,7 @@ type RouterParams struct {
 	HypervisorHandler       *handler.HypervisorHandler
 	VMHandler               *handler.VMHandler
 	AppMigrationHandler     *handler.AppMigrationHandler
+	NodeTunnelHandler       *handler.NodeTunnelHandler
 	DBReplicationHandler    *handler.DBReplicationHandler
 	NodeTerminalHandler     *handler.NodeTerminalHandler
 	NodeFileHandler         *handler.NodeFileHandler
@@ -145,6 +146,9 @@ func NewRouter(p RouterParams) *chi.Mux {
 		}
 		if p.AppMigrationHandler != nil {
 			p.AppMigrationHandler.SetRBACService(p.RBACService)
+		}
+		if p.NodeTunnelHandler != nil {
+			p.NodeTunnelHandler.SetRBACService(p.RBACService)
 		}
 		if p.DBReplicationHandler != nil {
 			p.DBReplicationHandler.SetRBACService(p.RBACService)
@@ -294,6 +298,7 @@ func NewRouter(p RouterParams) *chi.Mux {
 		r.Mount("/vms", p.VMHandler.VMRoutes())
 		r.Mount("/nodes/{nodeId}/vms", p.VMHandler.NodeScopedVMRoutes())
 		r.Mount("/nodes/{nodeId}/migrations", p.AppMigrationHandler.NodeScopedRoutes())
+		r.Mount("/nodes/{nodeId}/cloudflare-tunnel", p.NodeTunnelHandler.NodeScopedRoutes())
 		r.With(handlerMiddleware.RequireFeature(experimental.Clusters)).
 			Mount("/db-replication/groups", p.DBReplicationHandler.Routes())
 		// Agent → POST /v1/agent/network-stats

@@ -59,6 +59,7 @@ var eventPermission = map[string]string{
 
 	events.TypeAppMigrationUpdated:  identity.PermContainersRead,
 	events.TypeDBReplicationUpdated: identity.PermContainersRead,
+	events.TypeNodeTunnelUpdated:    identity.PermNetworkRead,
 }
 
 // visibleNodes holds the user's permissions on each node a stream may report on; all nodes and
