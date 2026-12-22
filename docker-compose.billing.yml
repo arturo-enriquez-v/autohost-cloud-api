@@ -1,0 +1,46 @@
+# Subscriptions with Stripe (hosted version only): the private autohost-billing service, with its own
+# database and user in the same Postgres. The installer adds this file to COMPOSE_FILE when
+# BILLING_ENABLED=true; its image is private, so the server must be logged in to ghcr.io.
+services:
+  billing-db:
+    image: postgres:16-alpine
+    container_name: autohost-billing-db
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-autohost}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-autohost_secret}
+      PGDATABASE: ${POSTGRES_DB:-autohost}
+      BILLING_DB_PASSWORD: ${BILLING_DB_PASSWORD:?set BILLING_DB_PASSWORD}
+    # Creates the role and the database once, and keeps the role's password in step with the .env.
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        psql -v ON_ERROR_STOP=1 -v pw="$$BILLING_DB_PASSWORD" <<'SQL'
+        SELECT format('CREATE ROLE autohost_billing LOGIN PASSWORD %L', :'pw') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'autohost_billing')\gexec
+        SELECT format('ALTER ROLE autohost_billing PASSWORD %L', :'pw')\gexec
+        SELECT 'CREATE DATABASE autohost_billing OWNER autohost_billing' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'autohost_billing')\gexec
+        SQL
+    restart: "no"
+
+  billing:
+    image: ghcr.io/arturo-enriquez-v/autohost-billing:${BILLING_VERSION:-latest}
+    container_name: autohost-billing
+    restart: unless-stopped
+    depends_on:
+      billing-db:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
+    environment:
+      ADDR: ":8090"
+      DATABASE_URL: postgres://autohost_billing:${BILLING_DB_PASSWORD}@postgres:5432/autohost_billing?sslmode=disable
+      AUTOHOST_API_URL: http://api:8080
+      BILLING_SERVICE_TOKEN: ${BILLING_SERVICE_TOKEN:?set BILLING_SERVICE_TOKEN}
+      PANEL_URL: ${FRONTEND_URL:?set FRONTEND_URL}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:?set STRIPE_SECRET_KEY}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:?set STRIPE_WEBHOOK_SECRET}
+      PLAN_PRICES: ${PLAN_PRICES:?set PLAN_PRICES}
+      FALLBACK_PLAN: ${FALLBACK_PLAN:-}

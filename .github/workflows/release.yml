@@ -43,4 +43,5 @@ jobs:
           flags=""
           case "$TAG" in *-*) flags="--prerelease" ;; esac
           gh release create "$TAG" scripts/install.sh docker-compose.selfhosted.yml \
+            docker-compose.caddy.yml docker-compose.billing.yml \
             --title "AutoHost $TAG" --generate-notes $flags

@@ -1,0 +1,19 @@
+# HTTPS for the panel and the API (and the billing service, if installed) with Caddy and Let's Encrypt.
+# The installer adds this file to COMPOSE_FILE when PANEL_DOMAIN is set, and writes the Caddyfile next to
+# it. Ports 80 and 443 must be free on the host and the domains must point here before the first start.
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: autohost-caddy
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${AUTOHOST_STORAGE_DIR:-/var/lib/autohost}/caddy/data:/data
+      - ${AUTOHOST_STORAGE_DIR:-/var/lib/autohost}/caddy/config:/config
