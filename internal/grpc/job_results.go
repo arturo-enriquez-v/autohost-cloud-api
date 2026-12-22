@@ -49,6 +49,8 @@ func (s *NodeAgentServer) handleJobResult(nodeID string, r *pb.JobResultPayload)
 		"job_id": r.GetJobId(), "status": string(jobStatus), "command_type": string(job.CommandType),
 	}})
 
+	// The hooks see the job as it was stored.
+	job.Status, job.Output, job.Error = jobStatus, r.GetOutput(), r.GetError()
 	succeeded := jobStatus == jobs.StatusCompleted
 	s.syncBackupRecord(nodeID, r, succeeded)
 	s.syncMarketplaceApp(r.GetJobId(), succeeded)
