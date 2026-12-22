@@ -5,27 +5,61 @@
 #
 #   curl -fsSL https://github.com/arturo-enriquez-v/autohost-cloud-api/releases/latest/download/install.sh | sudo bash
 #
-# Running it again upgrades to the latest release and keeps the existing .env.
-#   AUTOHOST_VERSION   Release of the panel (API + web) to install, e.g. v1.0.0; default: the latest
-#   AGENT_VERSION      Release of the agent, e.g. v1.18.0; default: the latest
+# Running it again upgrades to the latest release and keeps the existing .env; a setting given as a
+# variable on a re-run changes it there. Every option is a variable, so it also works unattended:
+#
+#   AUTOHOST_PROFILE=production  Asks, in a terminal, for what a public server needs and is not given:
+#                      domains (HTTPS), registration, email, features and subscriptions. Asked on a new
+#                      install, or on a re-run with AUTOHOST_RECONFIGURE=true. AUTOHOST_NONINTERACTIVE=true
+#                      never asks.
+#   AUTOHOST_CHANNEL=develop     Images and compose files of the develop branch (testing); default: stable
+#   AUTOHOST_VERSION   Release of the panel (API + web), e.g. v1.0.0; default: the latest (develop: develop)
+#   AGENT_VERSION      Release of the agent, e.g. v1.18.0; default: the latest (develop: the newest
+#                      pre-release, when GitHub's API answers)
+#
+#   PANEL_DOMAIN, API_DOMAIN     HTTPS with Caddy and Let's Encrypt (ports 80 and 443); the panel and the API
+#                      then listen on 127.0.0.1 only and gRPC stays on API_DOMAIN:9090 for agents.
+#                      ACME_EMAIL is the address Let's Encrypt writes to.
+#   ALLOW_REGISTRATION, REQUIRE_EMAIL_VERIFICATION (true/false), SMTP_HOST, SMTP_PORT, SMTP_USERNAME,
+#                      SMTP_PASSWORD, SMTP_FROM: sign-up and email (DigitalOcean blocks 25/465/587: use 2525)
+#   EXPERIMENTAL_FEATURES        e.g. clusters, or all
+#   API_DOCS_ENABLED=true        Serve the API reference at /docs
 #   CLOUDFLARE_SERVER_TUNNEL_ENABLED=true
 #                      Run one Cloudflare Tunnel on this server with the admin's Cloudflare account, for the
 #                      containers of every node. Off by default: each node can run its own tunnel from its
-#                      Proxy page. Given on a re-run, it changes the existing .env.
+#                      Proxy page.
+#   BILLING_ENABLED=true         Subscriptions with Stripe (the private autohost-billing image). Needs
+#                      PANEL_DOMAIN, BILLING_DOMAIN, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, PLAN_PRICES
+#                      (pro=price_...,team=price_...) and optionally FALLBACK_PLAN and BILLING_VERSION;
+#                      GHCR_USER and GHCR_TOKEN (read:packages) log Docker in to ghcr.io to pull it.
 # ==============================================================================
 
 set -euo pipefail
 
 REPO_API="arturo-enriquez-v/autohost-cloud-api"
 REPO_AGENT="arturo-enriquez-v/autohost-agent"
+INSTALL_DIR="${AUTOHOST_INSTALL_DIR:-/opt/autohost}"
+ENV_FILE="$INSTALL_DIR/.env"
 AUTOHOST_VERSION="${AUTOHOST_VERSION:-}"
 AGENT_VERSION="${AGENT_VERSION:-}"
-# Empty = keep what the .env says (off on a new install).
-CLOUDFLARE_SERVER_TUNNEL_ENABLED="${CLOUDFLARE_SERVER_TUNNEL_ENABLED:-}"
-case "$CLOUDFLARE_SERVER_TUNNEL_ENABLED" in
-    ""|true|false) ;;
-    *) echo "CLOUDFLARE_SERVER_TUNNEL_ENABLED must be true or false" >&2; exit 1 ;;
-esac
+GHCR_USER="${GHCR_USER:-}"
+GHCR_TOKEN="${GHCR_TOKEN:-}"
+CADDYFILE_CHANGED=false
+
+# Settings kept in the .env. Empty = keep what the .env says, or ask (production profile), or the default.
+SETTINGS=(
+    AUTOHOST_PROFILE AUTOHOST_CHANNEL
+    PANEL_DOMAIN API_DOMAIN ACME_EMAIL
+    ALLOW_REGISTRATION REQUIRE_EMAIL_VERIFICATION
+    SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD SMTP_FROM
+    EXPERIMENTAL_FEATURES API_DOCS_ENABLED CLOUDFLARE_SERVER_TUNNEL_ENABLED
+    BILLING_ENABLED BILLING_DOMAIN BILLING_VERSION
+    STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET PLAN_PRICES FALLBACK_PLAN
+)
+for _key in "${SETTINGS[@]}"; do
+    printf -v "$_key" '%s' "${!_key:-}"
+done
+unset _key
 
 BOLD='\033[1m'
 GREEN='\033[0;32m'
@@ -111,12 +145,32 @@ latest_tag() {
     esac
 }
 
+# newest_tag REPO: the newest release, pre-releases included (one api.github.com request).
+newest_tag() {
+    local body tag
+    body=$(curl -fsSL "https://api.github.com/repos/$1/releases?per_page=1" 2>/dev/null) || return 1
+    tag=$(sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' <<<"$body" | head -n1)
+    [[ -n "$tag" ]] && echo "$tag"
+}
+
 resolve_versions() {
     if [[ -z "$AUTOHOST_VERSION" ]]; then
-        AUTOHOST_VERSION=$(latest_tag "$REPO_API") || {
-            error "Could not find the latest AutoHost release. Set AUTOHOST_VERSION (e.g. v1.0.0) and retry."
-            exit 1
-        }
+        if [[ "$AUTOHOST_CHANNEL" == "develop" ]]; then
+            AUTOHOST_VERSION="develop"
+        else
+            AUTOHOST_VERSION=$(latest_tag "$REPO_API") || {
+                error "Could not find the latest AutoHost release. Set AUTOHOST_VERSION (e.g. v1.0.0) and retry."
+                exit 1
+            }
+        fi
+    fi
+    if [[ -z "$AGENT_VERSION" && "$AUTOHOST_CHANNEL" == "develop" ]]; then
+        if AGENT_VERSION=$(newest_tag "$REPO_AGENT"); then
+            info "Develop channel: using the newest agent release, ${AGENT_VERSION}"
+        else
+            AGENT_VERSION=""
+            warn "Could not list the agent's pre-releases; using the latest stable one (set AGENT_VERSION to choose)."
+        fi
     fi
     if [[ -z "$AGENT_VERSION" ]]; then
         AGENT_VERSION=$(latest_tag "$REPO_AGENT") || {
@@ -124,16 +178,201 @@ resolve_versions() {
             exit 1
         }
     fi
-    info "Installing AutoHost ${AUTOHOST_VERSION} with agent ${AGENT_VERSION}"
+    info "Installing AutoHost ${AUTOHOST_VERSION} (${AUTOHOST_CHANNEL} channel) with agent ${AGENT_VERSION}"
 }
 
-# set_env KEY VALUE FILE: replaces KEY's line, or appends it.
+# set_env KEY VALUE FILE: replaces KEY's line, or appends it. Values with characters compose would read
+# differently (spaces, #, $, quotes...) are written single-quoted, which compose takes literally.
 set_env() {
-    if grep -q "^$1=" "$3"; then
-        sed -i "s|^$1=.*|$1=$2|" "$3"
-    else
-        echo "$1=$2" >> "$3"
+    local key=$1 val=$2 file=$3
+    if [[ "$val" == *\'* ]]; then
+        error "$key cannot contain a single quote"
+        exit 1
     fi
+    if [[ -n "$val" && ! "$val" =~ ^[A-Za-z0-9_./:@,=+-]+$ ]]; then
+        val="'$val'"
+    fi
+    if grep -q "^${key}=" "$file"; then
+        K="$key" V="$val" awk 'BEGIN { k = ENVIRON["K"] "="; v = ENVIRON["V"] }
+            index($0, k) == 1 { print k v; next } { print }' "$file" > "$file.tmp"
+        cat "$file.tmp" > "$file"
+        rm -f "$file.tmp"
+    else
+        printf '%s=%s\n' "$key" "$val" >> "$file"
+    fi
+}
+
+# env_get KEY: KEY's value in the existing .env, without the quotes around it.
+env_get() {
+    [[ -f "$ENV_FILE" ]] || return 0
+    local line
+    line=$(grep -m1 "^$1=" "$ENV_FILE" 2>/dev/null || true)
+    line="${line#*=}"
+    if [[ "$line" == \'*\' || "$line" == \"*\" ]]; then
+        line="${line:1:${#line}-2}"
+    fi
+    printf '%s' "$line"
+}
+
+# 2c. Settings: a variable given wins, then the answer to a question (production profile, in a terminal),
+# then the .env, then the default.
+can_prompt() {
+    [[ "${AUTOHOST_NONINTERACTIVE:-}" != "true" ]] && { : </dev/tty; } 2>/dev/null
+}
+
+# ask VAR LABEL DEFAULT [secret]: fills VAR unless it was given; an empty LABEL never asks.
+ask() {
+    local var=$1 label=$2 def=$3 secret=${4:-} reply="" shown
+    [[ -n "${!var}" ]] && return 0
+    local current
+    current=$(env_get "$var")
+    [[ -n "$current" ]] && def="$current"
+    if [[ "$ASK" == true && -n "$label" ]]; then
+        shown="$def"
+        [[ -n "$secret" && -n "$def" ]] && shown="keep the current one"
+        if [[ -n "$secret" ]]; then
+            read -r -s -p "  ${label}${shown:+ [$shown]}: " reply </dev/tty || true
+            echo >&2
+        else
+            read -r -p "  ${label}${shown:+ [$shown]}: " reply </dev/tty || true
+        fi
+    fi
+    printf -v "$var" '%s' "${reply:-$def}"
+}
+
+# ask_bool VAR LABEL DEFAULT: like ask, for true/false (y/n accepted).
+ask_bool() {
+    local var=$1
+    while true; do
+        ask "$@"
+        case "${!var}" in
+            true|y|Y|yes) printf -v "$var" true; return 0 ;;
+            false|n|N|no) printf -v "$var" false; return 0 ;;
+        esac
+        if [[ "$ASK" != true ]]; then
+            error "$var must be true or false"
+            exit 1
+        fi
+        echo "  Answer y or n." >&2
+        printf -v "$var" ''
+    done
+}
+
+# second-level default for a subdomain: panel.example.com -> api.example.com; example.com -> api.example.com
+sibling_domain() {
+    local base="$2"
+    [[ "$base" == *.*.* ]] && base="${base#*.}"
+    echo "$1.$base"
+}
+
+valid_domain() {
+    [[ "$1" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$ ]]
+}
+
+ghcr_logged_in() {
+    [[ -f /root/.docker/config.json ]] && grep -q '"ghcr.io"' /root/.docker/config.json
+}
+
+configure_settings() {
+    FRESH=false
+    [[ -f "$ENV_FILE" ]] || FRESH=true
+    ASK=false
+
+    ask AUTOHOST_PROFILE "" standard
+    ask AUTOHOST_CHANNEL "" stable
+    case "$AUTOHOST_PROFILE" in standard|production) ;; *) error "AUTOHOST_PROFILE must be standard or production"; exit 1 ;; esac
+    case "$AUTOHOST_CHANNEL" in stable|develop) ;; *) error "AUTOHOST_CHANNEL must be stable or develop"; exit 1 ;; esac
+
+    if [[ "$AUTOHOST_PROFILE" == "production" ]] && { [[ "$FRESH" == true ]] || [[ "${AUTOHOST_RECONFIGURE:-}" == "true" ]]; } && can_prompt; then
+        ASK=true
+        echo ""
+        echo -e "${BOLD}Production setup${NC} (Enter keeps the value in brackets)"
+    fi
+
+    [[ "$ASK" == true ]] && echo -e "${BOLD}HTTPS${NC}" >&2
+    ask PANEL_DOMAIN "Panel domain, e.g. panel.example.com (empty = no HTTPS, ports 3000/8080)" ""
+    if [[ -n "$PANEL_DOMAIN" ]]; then
+        valid_domain "$PANEL_DOMAIN" || { error "PANEL_DOMAIN is not a domain name: $PANEL_DOMAIN"; exit 1; }
+        ask API_DOMAIN "API domain (also gRPC on :9090 for agents; DNS only, not proxied)" "$(sibling_domain api "$PANEL_DOMAIN")"
+        valid_domain "$API_DOMAIN" || { error "API_DOMAIN is not a domain name: $API_DOMAIN"; exit 1; }
+        [[ "$API_DOMAIN" != "$PANEL_DOMAIN" ]] || { error "API_DOMAIN must differ from PANEL_DOMAIN"; exit 1; }
+        ask ACME_EMAIL "Email for Let's Encrypt notices (optional)" ""
+    else
+        ask API_DOMAIN "" ""
+        ask ACME_EMAIL "" ""
+    fi
+
+    [[ "$ASK" == true ]] && echo -e "${BOLD}Accounts and email${NC}" >&2
+    ask_bool ALLOW_REGISTRATION "Allow anyone to sign up? (y/n)" false
+    ask_bool REQUIRE_EMAIL_VERIFICATION "Require email verification for new accounts? (y/n)" "$([[ "$ASK" == true ]] && echo "$ALLOW_REGISTRATION" || echo false)"
+    ask SMTP_HOST "SMTP host (empty = no email)" ""
+    if [[ -n "$SMTP_HOST" ]]; then
+        ask SMTP_PORT "SMTP port (DigitalOcean blocks 25/465/587)" 2525
+        ask SMTP_USERNAME "SMTP username" ""
+        ask SMTP_PASSWORD "SMTP password" "" secret
+        ask SMTP_FROM "Sender address, e.g. AutoHost <noreply@example.com>" ""
+    else
+        ask SMTP_PORT "" 587
+        for _key in SMTP_USERNAME SMTP_PASSWORD SMTP_FROM; do ask "$_key" "" ""; done
+    fi
+    if [[ "$REQUIRE_EMAIL_VERIFICATION" == "true" ]]; then
+        if [[ -z "$SMTP_HOST" || -z "$SMTP_FROM" ]]; then
+            error "REQUIRE_EMAIL_VERIFICATION=true needs SMTP_HOST and SMTP_FROM (the API does not start without them)"
+            exit 1
+        fi
+        if [[ -z "$PANEL_DOMAIN" && -z "$(env_get FRONTEND_URL)" ]]; then
+            error "REQUIRE_EMAIL_VERIFICATION=true needs PANEL_DOMAIN (or FRONTEND_URL in $ENV_FILE) for the links"
+            exit 1
+        fi
+    fi
+
+    [[ "$ASK" == true ]] && echo -e "${BOLD}Features${NC}" >&2
+    ask EXPERIMENTAL_FEATURES "Experimental features (clusters, all, or empty)" ""
+    ask_bool CLOUDFLARE_SERVER_TUNNEL_ENABLED "One Cloudflare Tunnel on this server for every node? (y/n; nodes can run their own)" false
+    ask_bool API_DOCS_ENABLED "Serve the API reference at /docs? (y/n)" false
+
+    if [[ -n "$PANEL_DOMAIN" ]]; then
+        [[ "$ASK" == true ]] && echo -e "${BOLD}Subscriptions (Stripe)${NC}" >&2
+        ask_bool BILLING_ENABLED "Charge for plans with Stripe? (y/n; hosted version only)" false
+    else
+        ask_bool BILLING_ENABLED "" false
+        if [[ "$BILLING_ENABLED" == "true" ]]; then
+            error "BILLING_ENABLED=true needs PANEL_DOMAIN: Stripe and the billing pages need HTTPS"
+            exit 1
+        fi
+    fi
+    if [[ "$BILLING_ENABLED" == "true" ]]; then
+        ask BILLING_DOMAIN "Billing domain" "$(sibling_domain billing "$PANEL_DOMAIN")"
+        valid_domain "$BILLING_DOMAIN" || { error "BILLING_DOMAIN is not a domain name: $BILLING_DOMAIN"; exit 1; }
+        ask BILLING_VERSION "Billing image tag" "$([[ "$AUTOHOST_CHANNEL" == develop ]] && echo develop || echo latest)"
+        ask STRIPE_SECRET_KEY "Stripe secret key (sk_... or rk_...)" "" secret
+        [[ "$ASK" == true ]] && echo "  Stripe webhook endpoint: https://${BILLING_DOMAIN}/webhooks/stripe (events checkout.session.completed, customer.subscription.*)" >&2
+        ask STRIPE_WEBHOOK_SECRET "Its signing secret (whsec_...)" "" secret
+        ask PLAN_PRICES "Plans and their Stripe prices, e.g. pro=price_123,team=price_456" ""
+        ask FALLBACK_PLAN "Plan when a subscription ends (empty = the API's default)" ""
+        [[ "$STRIPE_SECRET_KEY" =~ ^(sk|rk)_ ]] || { error "STRIPE_SECRET_KEY must start with sk_ or rk_"; exit 1; }
+        [[ "$STRIPE_WEBHOOK_SECRET" == whsec_* ]] || { error "STRIPE_WEBHOOK_SECRET must start with whsec_"; exit 1; }
+        [[ "$PLAN_PRICES" =~ ^[a-z0-9_-]+=price_[A-Za-z0-9]+(,[a-z0-9_-]+=price_[A-Za-z0-9]+)*$ ]] ||
+            { error "PLAN_PRICES must look like pro=price_123,team=price_456"; exit 1; }
+        if [[ -z "$GHCR_TOKEN" ]] && ! ghcr_logged_in; then
+            if [[ "$ASK" == true ]]; then
+                echo "  The billing image is private: a GitHub token with read:packages pulls it." >&2
+                ask GHCR_USER "GitHub user" ""
+                ask GHCR_TOKEN "GitHub token" "" secret
+            fi
+            [[ -n "$GHCR_TOKEN" ]] || { error "BILLING_ENABLED=true needs GHCR_USER and GHCR_TOKEN (read:packages) to pull the billing image"; exit 1; }
+        fi
+        if [[ -n "$GHCR_TOKEN" && -z "$GHCR_USER" ]]; then
+            error "GHCR_TOKEN needs GHCR_USER (the GitHub user the token belongs to)"
+            exit 1
+        fi
+    else
+        ask BILLING_DOMAIN "" ""
+        ask BILLING_VERSION "" ""
+        for _key in STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET PLAN_PRICES FALLBACK_PLAN; do ask "$_key" "" ""; done
+    fi
+    [[ "$ASK" == true ]] && echo ""
+    return 0
 }
 
 # 3. Detect primary host IP address, hostname, and Tailscale VPN
@@ -388,7 +627,6 @@ EOF
 # 6. Generate .env and compose.yml
 write_configuration() {
     local env_file="$INSTALL_DIR/.env"
-    local compose_file="$INSTALL_DIR/compose.yml"
 
     if [[ ! -f "$env_file" ]]; then
         info "Generating initial environment configuration ($env_file)..."
@@ -453,9 +691,6 @@ EOF
     else
         info "Preserving existing $env_file (syncing node hostname and Tailscale IP)"
         set_env AUTOHOST_VERSION "$AUTOHOST_VERSION" "$env_file"
-        if [[ -n "$CLOUDFLARE_SERVER_TUNNEL_ENABLED" ]]; then
-            set_env CLOUDFLARE_SERVER_TUNNEL_ENABLED "$CLOUDFLARE_SERVER_TUNNEL_ENABLED" "$env_file"
-        fi
         # An empty key never encrypted anything, so it is safe to set one now.
         if ! grep -q "^SECRETS_ENCRYPTION_KEY=." "$env_file"; then
             set_env SECRETS_ENCRYPTION_KEY "$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$env_file"
@@ -486,22 +721,143 @@ EOF
         fi
     fi
 
-    info "Downloading the Docker Compose file of ${AUTOHOST_VERSION} ($compose_file)..."
-    local compose_url="https://github.com/${REPO_API}/releases/download/${AUTOHOST_VERSION}/docker-compose.selfhosted.yml"
-    if ! curl -fsSL "$compose_url" -o "$compose_file.new"; then
-        rm -f "$compose_file.new"
-        error "Could not download $compose_url"
-        exit 1
+    apply_settings "$env_file"
+    download_compose_files
+    write_caddyfile
+}
+
+rand_hex() {
+    openssl rand -hex "$1" 2>/dev/null || head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'
+}
+
+# The settings, and what follows from them: public URLs, bind addresses and the compose files in use.
+apply_settings() {
+    local env_file=$1 key files="compose.yml" grpc_port
+    for key in "${SETTINGS[@]}"; do
+        set_env "$key" "${!key}" "$env_file"
+    done
+    grpc_port=$(env_get GRPC_PORT)
+    if [[ -n "$PANEL_DOMAIN" ]]; then
+        set_env FRONTEND_URL "https://${PANEL_DOMAIN}" "$env_file"
+        set_env API_PUBLIC_URL "https://${API_DOMAIN}" "$env_file"
+        set_env NEXT_PUBLIC_API_URL "https://${API_DOMAIN}" "$env_file"
+        set_env GRPC_ADDRESS "${API_DOMAIN}:${grpc_port:-9090}" "$env_file"
+        set_env COOKIE_SECURE true "$env_file"
+        # Only Caddy reaches the panel and the API; agents still dial gRPC directly.
+        set_env API_BIND_ADDR 127.0.0.1 "$env_file"
+        set_env WEB_BIND_ADDR 127.0.0.1 "$env_file"
+        files+=":compose.caddy.yml"
+    elif [[ "$(env_get COMPOSE_FILE)" == *compose.caddy.yml* ]]; then
+        # The domain was removed: listen on every address again.
+        set_env API_BIND_ADDR 0.0.0.0 "$env_file"
+        set_env WEB_BIND_ADDR 0.0.0.0 "$env_file"
+        set_env COOKIE_SECURE false "$env_file"
     fi
-    mv "$compose_file.new" "$compose_file"
+    if [[ "$BILLING_ENABLED" == "true" ]]; then
+        [[ -n "$(env_get BILLING_SERVICE_TOKEN)" ]] || set_env BILLING_SERVICE_TOKEN "$(rand_hex 32)" "$env_file"
+        [[ -n "$(env_get BILLING_DB_PASSWORD)" ]] || set_env BILLING_DB_PASSWORD "$(rand_hex 16)" "$env_file"
+        set_env BILLING_URL "https://${BILLING_DOMAIN}" "$env_file"
+        files+=":compose.billing.yml"
+    else
+        set_env BILLING_URL "" "$env_file"
+    fi
+    set_env COMPOSE_FILE "$files" "$env_file"
+}
+
+# The compose files of the release (or of the develop branch). The overlays are fetched even when unused,
+# so that a later re-run can turn them on; a release older than them simply lacks them.
+download_compose_files() {
+    local base name src
+    if [[ "$AUTOHOST_CHANNEL" == "develop" ]]; then
+        base="https://raw.githubusercontent.com/${REPO_API}/develop"
+    else
+        base="https://github.com/${REPO_API}/releases/download/${AUTOHOST_VERSION}"
+    fi
+    info "Downloading the Docker Compose files of ${AUTOHOST_VERSION}..."
+    for name in compose.yml compose.caddy.yml compose.billing.yml; do
+        case "$name" in
+            compose.yml) src="docker-compose.selfhosted.yml" ;;
+            *) src="docker-compose.${name#compose.}" ;;
+        esac
+        if curl -fsSL "$base/$src" -o "$INSTALL_DIR/$name.new"; then
+            mv "$INSTALL_DIR/$name.new" "$INSTALL_DIR/$name"
+            continue
+        fi
+        rm -f "$INSTALL_DIR/$name.new"
+        if [[ "$name" == "compose.yml" ]] || [[ "$(env_get COMPOSE_FILE)" == *"$name"* ]]; then
+            error "Could not download $base/$src"
+            exit 1
+        fi
+    done
+}
+
+# Caddyfile for compose.caddy.yml. Written in place (not replaced) so the bind mount sees the change.
+write_caddyfile() {
+    [[ -n "$PANEL_DOMAIN" ]] || return 0
+    local file="$INSTALL_DIR/Caddyfile"
+    {
+        echo "# Generated by the AutoHost installer from PANEL_DOMAIN, API_DOMAIN and BILLING_DOMAIN in .env;"
+        echo "# a re-run rewrites it."
+        if [[ -n "$ACME_EMAIL" ]]; then
+            printf '{\n\temail %s\n}\n\n' "$ACME_EMAIL"
+        fi
+        printf '%s {\n\tencode zstd gzip\n\treverse_proxy web:3000\n}\n\n' "$PANEL_DOMAIN"
+        printf '%s {\n\treverse_proxy api:8080\n}\n' "$API_DOMAIN"
+        if [[ "$BILLING_ENABLED" == "true" ]]; then
+            printf '\n%s {\n\treverse_proxy billing:8090\n}\n' "$BILLING_DOMAIN"
+        fi
+    } > "$file.new"
+    if [[ -f "$file" ]] && cmp -s "$file" "$file.new"; then
+        CADDYFILE_CHANGED=false
+    else
+        CADDYFILE_CHANGED=true
+        cat "$file.new" > "$file"
+    fi
+    rm -f "$file.new"
+    chmod 644 "$file"
+}
+
+# 6b. Checks before starting: free ports for Caddy and DNS records that point here.
+preflight_checks() {
+    [[ -n "$PANEL_DOMAIN" ]] || return 0
+    if ! grep -qx autohost-caddy <<<"$(docker ps --format '{{.Names}}' 2>/dev/null)"; then
+        local busy
+        busy=$(ss -Hltn 2>/dev/null | awk '{print $4}' | grep -E ':(80|443)$' || true)
+        if [[ -n "$busy" ]]; then
+            error "Ports 80/443 are in use on this host (another web server?): $(echo "$busy" | tr '\n' ' ')"
+            error "Caddy needs them for HTTPS. Stop that server, or install without PANEL_DOMAIN."
+            exit 1
+        fi
+    fi
+    local domain ips
+    local domains=("$PANEL_DOMAIN" "$API_DOMAIN")
+    [[ "$BILLING_ENABLED" == "true" ]] && domains+=("$BILLING_DOMAIN")
+    for domain in "${domains[@]}"; do
+        ips=$(getent ahostsv4 "$domain" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' || true)
+        if [[ -z "$ips" ]]; then
+            warn "$domain does not resolve yet: create an A record to ${HOST_IP}. Caddy keeps retrying the certificate."
+        elif [[ " $ips" != *" ${HOST_IP} "* ]]; then
+            warn "$domain resolves to ${ips}, not to this server (${HOST_IP}). Behind NAT that can be fine;"
+            warn "behind Cloudflare's proxy it is not for ${API_DOMAIN}: agents reach gRPC on :9090 there (DNS only)."
+        fi
+    done
 }
 
 # 7. Start Docker Compose Stack
 start_compose() {
     info "Pulling and launching AutoHost Cloud containers..."
     cd "$INSTALL_DIR"
+    if [[ -n "$GHCR_TOKEN" ]]; then
+        info "Logging Docker in to ghcr.io as ${GHCR_USER} (for the billing image)..."
+        printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
+    fi
     $DOCKER_COMPOSE_CMD pull
     $DOCKER_COMPOSE_CMD up -d
+    # Caddy reads its file once: a changed Caddyfile needs a reload.
+    if [[ "$CADDYFILE_CHANGED" == true ]] && [[ -n "$PANEL_DOMAIN" ]]; then
+        $DOCKER_COMPOSE_CMD exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 ||
+            $DOCKER_COMPOSE_CMD restart caddy
+    fi
 
     info "Waiting for AutoHost API to initialize and generate local node credentials..."
     local attempts=0
@@ -609,6 +965,7 @@ main() {
     banner
     check_root
     detect_arch
+    configure_settings
     resolve_versions
     detect_ip
     detect_storage
@@ -616,6 +973,7 @@ main() {
     setup_directories
     configure_docker_storage
     write_configuration
+    preflight_checks
     start_compose
     install_agent
 
@@ -624,9 +982,22 @@ main() {
     echo -e "${GREEN}${BOLD}       🎉 AutoHost Self-Hosted Stack Installed Successfully!           ${NC}"
     echo -e "${GREEN}${BOLD}========================================================================${NC}"
     echo ""
+    local panel_url="http://${API_ADVERTISED_IP}:3000" api_url="http://${API_ADVERTISED_IP}:8080"
+    local grpc_addr="${API_ADVERTISED_IP}:9090"
+    if [[ -n "$PANEL_DOMAIN" ]]; then
+        panel_url="https://${PANEL_DOMAIN}"
+        api_url="https://${API_DOMAIN}"
+        grpc_addr="${API_DOMAIN}:9090"
+    fi
     echo -e "  ${BOLD}Node Name:${NC}          ${GREEN}${NODE_HOSTNAME}${NC}"
-    echo -e "  ${BOLD}Web Dashboard:${NC}      ${BLUE}http://${API_ADVERTISED_IP}:3000${NC}"
-    echo -e "  ${BOLD}API Endpoint:${NC}       ${BLUE}http://${API_ADVERTISED_IP}:8080${NC}"
+    echo -e "  ${BOLD}Channel / Profile:${NC}  ${AUTOHOST_CHANNEL} / ${AUTOHOST_PROFILE} (panel ${AUTOHOST_VERSION}, agent ${AGENT_VERSION})"
+    echo -e "  ${BOLD}Web Dashboard:${NC}      ${BLUE}${panel_url}${NC}"
+    echo -e "  ${BOLD}API Endpoint:${NC}       ${BLUE}${api_url}${NC}"
+    if [[ "$BILLING_ENABLED" == "true" ]]; then
+        echo -e "  ${BOLD}Billing:${NC}            ${BLUE}https://${BILLING_DOMAIN}${NC}"
+        echo -e "  ${BOLD}Stripe webhook:${NC}     https://${BILLING_DOMAIN}/webhooks/stripe"
+        echo -e "                      (events: checkout.session.completed, customer.subscription.*)"
+    fi
     if [[ -n "$TAILSCALE_IP" ]]; then
         echo -e "  ${BOLD}Tailscale VPN IP:${NC}   ${GREEN}${TAILSCALE_IP}${NC} (configured for remote node pairing)"
     fi
@@ -635,12 +1006,18 @@ main() {
     if [[ "$STORAGE_DIR" != "/var/lib/autohost" ]]; then
         echo -e "  ${BOLD}Docker Data-Root:${NC}   ${GREEN}${STORAGE_DIR}/docker${NC} (configured on high-capacity disk)"
     fi
-    echo -e "  ${BOLD}gRPC Port:${NC}          9090"
-    echo -e "  ${BOLD}Configuration:${NC}      $INSTALL_DIR/compose.yml"
+    echo -e "  ${BOLD}gRPC (agents):${NC}      ${grpc_addr}"
+    echo -e "  ${BOLD}Configuration:${NC}      $INSTALL_DIR/.env (files in use: COMPOSE_FILE)"
     echo -e "  ${BOLD}Local Node Agent:${NC}   $AGENT_DIR/agent.yaml (systemd: autohost-agent)"
     echo ""
     echo -e "${YELLOW}Next Steps:${NC}"
-    echo -e "  1. Open ${BOLD}http://${API_ADVERTISED_IP}:3000${NC} in your browser."
+    if [[ -n "$PANEL_DOMAIN" ]]; then
+        echo -e "  0. Open ports ${BOLD}80, 443 and 9090${NC} (TCP) in the provider's firewall; 3000 and 8080 stay closed."
+        if command -v ufw &>/dev/null && grep -q "Status: active" <<<"$(ufw status 2>/dev/null)"; then
+            echo -e "     ufw is active here: ${BOLD}ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp && ufw allow 9090/tcp${NC}"
+        fi
+    fi
+    echo -e "  1. Open ${BOLD}${panel_url}${NC} in your browser."
     echo -e "  2. Complete the First-Run Setup to create your Administrator account."
     echo -e "  3. Your local node ${BOLD}(${NODE_HOSTNAME})${NC} will automatically show ${GREEN}${BOLD}Online${NC} in the dashboard."
     echo ""
