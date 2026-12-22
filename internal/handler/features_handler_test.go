@@ -28,8 +28,9 @@ func (featurePlanRepo) GetUserPlan(id string) (*identity.UserPlan, error) {
 }
 
 type featuresBody struct {
-	Experimental    map[string]bool `json:"experimental"`
-	UpgradeRequired []string        `json:"upgrade_required"`
+	Experimental           map[string]bool `json:"experimental"`
+	UpgradeRequired        []string        `json:"upgrade_required"`
+	ServerCloudflareTunnel bool            `json:"server_cloudflare_tunnel"`
 }
 
 func getFeatures(t *testing.T, userID string) featuresBody {
@@ -51,6 +52,37 @@ func TestFeaturesHandler_ListsExperimental(t *testing.T) {
 		body := getFeatures(t, "someone")
 		if got, ok := body.Experimental["clusters"]; !ok || got != want {
 			t.Errorf("EXPERIMENTAL_FEATURES=%q: clusters = %v (present %v), want %v", env, got, ok, want)
+		}
+	}
+}
+
+func TestFeaturesHandler_ServerCloudflareTunnel(t *testing.T) {
+	for env, want := range map[string]bool{"": false, "false": false, "yes-please": false, "true": true, "1": true} {
+		t.Setenv("CLOUDFLARE_SERVER_TUNNEL_ENABLED", env)
+		if got := getFeatures(t, "someone").ServerCloudflareTunnel; got != want {
+			t.Errorf("CLOUDFLARE_SERVER_TUNNEL_ENABLED=%q: server_cloudflare_tunnel = %v, want %v", env, got, want)
+		}
+	}
+}
+
+// With the server's tunnel off, its routes answer 404 for everyone, admins included, before anything runs.
+func TestCloudflareTunnelHandler_OffAnswers404(t *testing.T) {
+	t.Setenv("CLOUDFLARE_SERVER_TUNNEL_ENABLED", "")
+	h := NewCloudflareTunnelHandler(nil, nil, nil)
+	if h.tunnel != nil {
+		t.Fatal("the tunnel was created while off")
+	}
+	r := h.Routes()
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodGet, "/status"}, {http.MethodPost, "/login"}, {http.MethodPost, "/quick-tunnel"},
+		{http.MethodPost, "/config"}, {http.MethodPost, "/disconnect"}, {http.MethodPost, "/routes"},
+		{http.MethodDelete, "/routes/app.example.com"},
+	} {
+		req := httptest.NewRequest(rt.method, rt.path, nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s: %d %s, want 404", rt.method, rt.path, rec.Code, rec.Body.String())
 		}
 	}
 }

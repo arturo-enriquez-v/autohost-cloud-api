@@ -11,6 +11,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/arturo/autohost-cloud-api/internal/handler/response"
 	"github.com/arturo/autohost-cloud-api/internal/platform/experimental"
+	"github.com/arturo/autohost-cloud-api/internal/platform/servertunnel"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -32,6 +33,8 @@ type featuresResponse struct {
 	Experimental map[string]bool `json:"experimental"`
 	// UpgradeRequired lists the features the server offers but the caller's plan does not include.
 	UpgradeRequired []string `json:"upgrade_required"`
+	// ServerCloudflareTunnel is whether the API runs its own Cloudflare Tunnel (/v1/cloudflare-tunnel).
+	ServerCloudflareTunnel bool `json:"server_cloudflare_tunnel"`
 }
 
 // Get lists the experimental features and whether the caller can use each.
@@ -41,7 +44,9 @@ func (h *FeaturesHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out := featuresResponse{Experimental: experimental.Status(), UpgradeRequired: []string{}}
+	out := featuresResponse{
+		Experimental: experimental.Status(), UpgradeRequired: []string{}, ServerCloudflareTunnel: servertunnel.Enabled(),
+	}
 	for key, on := range out.Experimental {
 		if !on {
 			continue

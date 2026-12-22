@@ -148,3 +148,23 @@ func TestExperimentalOperationsFollowTheSwitch(t *testing.T) {
 		t.Errorf("GET /v1/db-replication/groups with clusters on: blocked = %q", op.Blocked)
 	}
 }
+
+func TestServerTunnelOperationsFollowTheSwitch(t *testing.T) {
+	blocked := func(idx *Index) string {
+		for _, op := range idx.Operations() {
+			if op.Method == "GET" && op.Path == "/v1/cloudflare-tunnel/status" {
+				return op.Blocked
+			}
+		}
+		t.Fatal("GET /v1/cloudflare-tunnel/status not in spec")
+		return ""
+	}
+	t.Setenv("CLOUDFLARE_SERVER_TUNNEL_ENABLED", "")
+	if got := blocked(loadSpec(t)); !strings.Contains(got, "CLOUDFLARE_SERVER_TUNNEL_ENABLED") {
+		t.Errorf("server tunnel off: blocked = %q", got)
+	}
+	t.Setenv("CLOUDFLARE_SERVER_TUNNEL_ENABLED", "true")
+	if got := blocked(loadSpec(t)); got != "" {
+		t.Errorf("server tunnel on: blocked = %q", got)
+	}
+}

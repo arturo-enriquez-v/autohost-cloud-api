@@ -18,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/arturo/autohost-cloud-api/internal/platform/experimental"
+	"github.com/arturo/autohost-cloud-api/internal/platform/servertunnel"
 )
 
 // Effects of an operation, from its method.
@@ -180,6 +181,9 @@ func (idx *Index) blockedReason(op *Operation, security any) string {
 		if op.Path == b.prefix || strings.HasPrefix(op.Path, strings.TrimSuffix(b.prefix, "/")+"/") {
 			return b.reason
 		}
+	}
+	if servertunnel.Owns(op.Path) && !servertunnel.Enabled() {
+		return "the server's Cloudflare Tunnel is not enabled (" + servertunnel.EnvKey + ")"
 	}
 	if key := experimental.DisabledFor(op.Path); key != "" {
 		return "the experimental feature " + key + " is not enabled on this server (EXPERIMENTAL_FEATURES)"

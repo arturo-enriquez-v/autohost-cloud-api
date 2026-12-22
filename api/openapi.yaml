@@ -185,7 +185,9 @@ tags:
       through hostnames. It runs in `managed` mode (a Cloudflare account, logged in with
       `POST /v1/cloudflare-tunnel/login`, with DNS records under a base domain) or `quick` mode (a random
       `*.trycloudflare.com` URL with no account). Tunnel settings are admin only; routes need
-      `network:manage` on their target node.
+      `network:manage` on their target node. It is off unless the server sets
+      `CLOUDFLARE_SERVER_TUNNEL_ENABLED=true`; while off, these routes answer 404 (`server_cloudflare_tunnel`
+      in `GET /v1/features` says which). Nodes can run their own tunnel instead (Node Cloudflare Tunnel).
   - name: Node Cloudflare Tunnel
     description: |
       A Cloudflare Tunnel run by a node's agent with the user's own Cloudflare account. The user starts a
@@ -821,7 +823,8 @@ paths:
         include is reported as off and listed in `upgrade_required`.
       responses:
         "200":
-          description: Every experimental feature and whether the caller can use it.
+          description: Every experimental feature and whether the caller can use it, and whether the server
+            runs its own Cloudflare Tunnel.
           content:
             application/json:
               schema:
@@ -830,6 +833,7 @@ paths:
                 experimental:
                   clusters: false
                 upgrade_required: [clusters]
+                server_cloudflare_tunnel: false
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -6015,6 +6019,8 @@ paths:
                 $ref: "#/components/schemas/CloudflareTunnelStatus"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/ServerTunnelDisabled"
 
   /v1/cloudflare-tunnel/login:
     post:
@@ -6042,6 +6048,8 @@ paths:
                     format: uri
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/ServerTunnelDisabled"
         "403":
           $ref: "#/components/responses/CloudflareAdminOnly"
         "500":
@@ -6074,6 +6082,8 @@ paths:
                     examples: [https://random-words.trycloudflare.com]
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/ServerTunnelDisabled"
         "403":
           $ref: "#/components/responses/CloudflareAdminOnly"
         "500":
@@ -6112,6 +6122,8 @@ paths:
           $ref: "#/components/responses/CloudflareInvalidDomain"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/ServerTunnelDisabled"
         "403":
           $ref: "#/components/responses/CloudflareAdminOnly"
         "500":
@@ -6137,6 +6149,8 @@ paths:
                     const: disconnected
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/ServerTunnelDisabled"
         "403":
           $ref: "#/components/responses/CloudflareAdminOnly"
 
@@ -6215,7 +6229,8 @@ paths:
               example:
                 error: "forbidden: domain is already routed to a node you cannot manage"
         "404":
-          description: The target node does not exist.
+          description: The target node does not exist, or the server's tunnel is not enabled
+            (`CLOUDFLARE_SERVER_TUNNEL_ENABLED`).
           content:
             application/json:
               schema:
@@ -6246,7 +6261,8 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: No route for this hostname.
+          description: No route for this hostname, or the server's tunnel is not enabled
+            (`CLOUDFLARE_SERVER_TUNNEL_ENABLED`).
           content:
             application/json:
               schema:
@@ -9943,6 +9959,14 @@ components:
             $ref: "#/components/schemas/Error"
           example:
             error: "your plan does not include clusters"
+    ServerTunnelDisabled:
+      description: The server's Cloudflare Tunnel is not enabled (`CLOUDFLARE_SERVER_TUNNEL_ENABLED`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: "the server's Cloudflare Tunnel is not enabled"
     NodeTunnelNodeOffline:
       description: The node's agent is not connected.
       content:
@@ -11541,7 +11565,7 @@ components:
           format: date-time
     ServerFeatures:
       type: object
-      required: [experimental, upgrade_required]
+      required: [experimental, upgrade_required, server_cloudflare_tunnel]
       properties:
         experimental:
           type: object
@@ -11555,6 +11579,10 @@ components:
           items:
             type: string
           description: Features the server offers but the caller's plan does not include.
+        server_cloudflare_tunnel:
+          type: boolean
+          description: Whether the API runs its own Cloudflare Tunnel (`/v1/cloudflare-tunnel`,
+            `CLOUDFLARE_SERVER_TUNNEL_ENABLED`).
     CreateDBReplicationEndpointRequest:
       type: object
       required: [node_id]

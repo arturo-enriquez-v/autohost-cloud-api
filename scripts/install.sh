@@ -8,6 +8,10 @@
 # Running it again upgrades to the latest release and keeps the existing .env.
 #   AUTOHOST_VERSION   Release of the panel (API + web) to install, e.g. v1.0.0; default: the latest
 #   AGENT_VERSION      Release of the agent, e.g. v1.18.0; default: the latest
+#   CLOUDFLARE_SERVER_TUNNEL_ENABLED=true
+#                      Run one Cloudflare Tunnel on this server with the admin's Cloudflare account, for the
+#                      containers of every node. Off by default: each node can run its own tunnel from its
+#                      Proxy page. Given on a re-run, it changes the existing .env.
 # ==============================================================================
 
 set -euo pipefail
@@ -16,6 +20,12 @@ REPO_API="arturo-enriquez-v/autohost-cloud-api"
 REPO_AGENT="arturo-enriquez-v/autohost-agent"
 AUTOHOST_VERSION="${AUTOHOST_VERSION:-}"
 AGENT_VERSION="${AGENT_VERSION:-}"
+# Empty = keep what the .env says (off on a new install).
+CLOUDFLARE_SERVER_TUNNEL_ENABLED="${CLOUDFLARE_SERVER_TUNNEL_ENABLED:-}"
+case "$CLOUDFLARE_SERVER_TUNNEL_ENABLED" in
+    ""|true|false) ;;
+    *) echo "CLOUDFLARE_SERVER_TUNNEL_ENABLED must be true or false" >&2; exit 1 ;;
+esac
 
 BOLD='\033[1m'
 GREEN='\033[0;32m'
@@ -418,6 +428,8 @@ SMTP_PASSWORD=
 SMTP_FROM=
 # Experimental features (comma-separated, or "all"): clusters = Docker Swarm and database clusters
 EXPERIMENTAL_FEATURES=
+# One Cloudflare Tunnel on this server (admin's account) for every node; off = nodes run their own tunnel
+CLOUDFLARE_SERVER_TUNNEL_ENABLED=${CLOUDFLARE_SERVER_TUNNEL_ENABLED:-false}
 AUTO_ENROLL_LOCAL_NODE=true
 
 # Master Node Identity & Tailscale VPN
@@ -441,6 +453,9 @@ EOF
     else
         info "Preserving existing $env_file (syncing node hostname and Tailscale IP)"
         set_env AUTOHOST_VERSION "$AUTOHOST_VERSION" "$env_file"
+        if [[ -n "$CLOUDFLARE_SERVER_TUNNEL_ENABLED" ]]; then
+            set_env CLOUDFLARE_SERVER_TUNNEL_ENABLED "$CLOUDFLARE_SERVER_TUNNEL_ENABLED" "$env_file"
+        fi
         # An empty key never encrypted anything, so it is safe to set one now.
         if ! grep -q "^SECRETS_ENCRYPTION_KEY=." "$env_file"; then
             set_env SECRETS_ENCRYPTION_KEY "$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$env_file"

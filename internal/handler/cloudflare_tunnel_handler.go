@@ -21,6 +21,7 @@ import (
 	"github.com/arturo/autohost-cloud-api/internal/core/node"
 	"github.com/arturo/autohost-cloud-api/internal/handler/middleware"
 	"github.com/arturo/autohost-cloud-api/internal/platform"
+	"github.com/arturo/autohost-cloud-api/internal/platform/servertunnel"
 )
 
 // Domain types live in core/network; aliases keep this handler's code readable.
@@ -65,6 +66,10 @@ func NewCloudflareTunnelHandler(
 	caddySvc *apps.CaddyRouteService,
 	store network.GatewayStateStore,
 ) *CloudflareTunnelHandler {
+	// Off, the tunnel is never created: no cloudflared, no internal proxy, and the routes answer 404.
+	if !servertunnel.Enabled() {
+		return &CloudflareTunnelHandler{nodeSvc: nodeSvc}
+	}
 	baseDir := filepath.Join(platform.StorageDir(), "cloudflared")
 	var mirror network.CloudflareRouteMirror
 	if caddySvc != nil && nodeSvc != nil {
@@ -102,6 +107,7 @@ func (m *masterCaddyMirror) Delete(domain string) {
 
 func (h *CloudflareTunnelHandler) Routes() chi.Router {
 	r := chi.NewRouter()
+	r.Use(h.requireEnabled)
 	r.Use(middleware.Auth)
 	r.Get("/status", h.GetStatus)
 	r.Post("/login", h.StartLogin)
@@ -111,6 +117,18 @@ func (h *CloudflareTunnelHandler) Routes() chi.Router {
 	r.Post("/routes", h.UpsertRoute)
 	r.Delete("/routes/{domain}", h.DeleteRoute)
 	return r
+}
+
+// requireEnabled answers 404 while the server's tunnel is off (CLOUDFLARE_SERVER_TUNNEL_ENABLED), as if its
+// routes did not exist.
+func (h *CloudflareTunnelHandler) requireEnabled(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.tunnel == nil {
+			response.RespondError(w, http.StatusNotFound, "the server's Cloudflare Tunnel is not enabled")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // requireCFAdmin enforces that platform-wide tunnel settings are only changed by global admins.
